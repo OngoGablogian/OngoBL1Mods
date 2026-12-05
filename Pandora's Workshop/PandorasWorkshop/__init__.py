@@ -96,7 +96,7 @@ _card_startup_ticks = 0
 _card_modal_hidden = False
 
 
-WORKSHOP_VERSION = "1.1.2"
+WORKSHOP_VERSION = "1.1.3"
 CARD_PREVIEW_ENABLED = True
 DEBUG_LOGGING = False
 _part_change_busy = False
@@ -2129,7 +2129,7 @@ def _has_unsaved_changes() -> bool:
         session.dirty = weapon_changed
     item_changed = _item_target is not None and (
         _item_snapshot(_item_target) != _item_original
-        or bool(_item_grade_rows and core._grade_components(_item_target) != (
+        or bool(_item_grade_rows and _editable_grade(_item_target) != (
             int(_item_grade_rows["Quality"].value), int(_item_grade_rows["Level"].value)))
     )
     return bool(weapon_changed or item_changed)
@@ -2499,7 +2499,7 @@ def _save_item_changes() -> bool:
     global _item_original
     if _item_target is None:
         return True
-    quality, level = core._grade_components(_item_target)
+    quality, level = _editable_grade(_item_target)
     desired = (int(_item_grade_rows["Quality"].value), int(_item_grade_rows["Level"].value))
     if desired != (quality, level):
         try:
@@ -2656,6 +2656,70 @@ def _check_grade_values(balance: Any, path: str, quality: int, level: int) -> No
     # comes from the grade's manufacturer/quality table.
     if level < 0 or level > 71:
         raise ValueError("Level must be between 0 and 71")
+
+
+# A level line of 0 means "take the level from the grade table for this
+# quality", so changing Quality on such gear silently changed its level too.
+# The editor pins the level the gear currently has before editing (the fix
+# from Tisrok's 1.0.87). In BL1E GetExpLevel() returns the level line itself
+# (measured in game: offset 0 across 7 items), though WillowTree displays the
+# line minus 2. The offset is still measured from gear that already has a
+# fixed level, in case another build differs.
+DEFAULT_LEVEL_OFFSET = 0
+_level_offset_cache: int | None = None
+_level_offset_logged = False
+
+
+def _level_offset() -> int:
+    global _level_offset_cache, _level_offset_logged
+    if _level_offset_cache is not None:
+        return _level_offset_cache
+    seen: dict[int, int] = {}
+    for inv in (*_inventory_weapons(), *_inventory_items()):
+        try:
+            if _is_big_level(inv):
+                continue
+            _quality, line = core._grade_components(inv)
+            if line == 0:
+                continue
+            offset = line - int(inv.GetExpLevel())
+        except Exception:
+            continue
+        seen[offset] = seen.get(offset, 0) + 1
+    if seen:
+        _level_offset_cache = max(seen, key=seen.get)
+        logging.info(
+            f"Pandora's Workshop level line = level + {_level_offset_cache} "
+            f"(measured from {sum(seen.values())} items: {seen})"
+        )
+        return _level_offset_cache
+    if not _level_offset_logged:
+        _level_offset_logged = True
+        logging.info(f"Pandora's Workshop found no fixed-level gear; using level line = level + {DEFAULT_LEVEL_OFFSET}")
+    return DEFAULT_LEVEL_OFFSET
+
+
+def _is_big_level(inv: UObject) -> bool:
+    balance = getattr(inv.DefinitionData, "BalanceDefinition", None)
+    return _uses_big_level(balance, core._short(balance) if balance is not None else "")
+
+
+def _editable_grade(inv: UObject) -> tuple[int, int]:
+    """Quality and level line for the editor, with a level of 0 pinned.
+
+    Big-level grades (the Scorpio) keep their raw values: their level is
+    split across both halves and the level half is normally 0.
+    """
+    quality, level = core._grade_components(inv)
+    if level != 0:
+        return quality, level
+    try:
+        if _is_big_level(inv):
+            return quality, level
+        return quality, max(1, min(71, int(inv.GetExpLevel()) + _level_offset()))
+    except Exception as exc:
+        logging.info(f"Pandora's Workshop kept a grade-table level: {exc}")
+        return quality, level
 
 
 # WillowTree gear code: one value per line, in this order, followed by
@@ -2899,7 +2963,7 @@ def _set_item_grade(component: str, value: int) -> None:
     item = _item_target
     if item is None:
         return
-    quality, level = core._grade_components(item)
+    quality, level = _editable_grade(item)
     if component == "Quality":
         quality = value
     else:
@@ -2919,12 +2983,14 @@ def _activate_item_editor(item: UObject) -> None:
     _item_slot_options.clear()
     _item_definition_options.clear()
     _item_original = _item_snapshot(item)
-    quality, level = core._grade_components(item)
+    quality, level = _editable_grade(item)
     _item_selected_row = _button(f"Selected Item: {_item_name(item)}", "", lambda: None)
     _item_grade_rows.clear()
     for label, value, maximum in (("Quality", quality, 5), ("Level", level, 71)):
         _item_grade_rows[label] = SliderOption(
-            label, value, min(0, value), max(maximum, value), 1, True,
+            # Level 0 is the grade-table mode, not a level, so the slider
+            # starts at 1 (a big-level item's raw 0 still fits).
+            label, value, min(1 if label == "Level" else 0, value), max(maximum, value), 1, True,
             description="",
             on_change_anytime=lambda _option, new_value, label=label: _set_item_grade(label, int(new_value)),
         )
@@ -3144,11 +3210,11 @@ def _set_grade(component: str, value: int, redraw: bool = False) -> None:
     session = core._session
     if session is None:
         return
-    quality, level = core._grade_components(session.weapon)
+    quality, level = _editable_grade(session.weapon)
     if component == "quality":
         quality = max(0, min(5, int(value)))
     else:
-        level = max(0, min(71, int(value)))
+        level = max(1, min(71, int(value)))
     session.weapon.DefinitionData.ManufacturerGradeIndex = core._pack_grade(quality, level)
     session.dirty = True
     core._rebuild(session.weapon)
@@ -3171,7 +3237,7 @@ def _set_grade(component: str, value: int, redraw: bool = False) -> None:
 
 def _grade_options(quality: int, level: int) -> list[Any]:
     quality_slider = SliderOption("Quality", quality, 0, 5, 1, True, description="", on_change_anytime=lambda _o, value: _set_grade("quality", int(value)))
-    level_slider = SliderOption("Level", level, 0, 71, 1, True, description="", on_change_anytime=lambda _o, value: _set_grade("level", int(value)))
+    level_slider = SliderOption("Level", level, min(1, level), 71, 1, True, description="", on_change_anytime=lambda _o, value: _set_grade("level", int(value)))
     _grade_sliders["quality"] = quality_slider
     _grade_sliders["level"] = level_slider
     return [
@@ -3269,7 +3335,7 @@ def _root_options() -> NestedOption:
     _grade_sliders.clear()
     session = core._session
     assert session is not None
-    quality, level = core._grade_components(session.weapon)
+    quality, level = _editable_grade(session.weapon)
     valid_slots = [_valid_slot(*slot) for slot in core.SLOTS]
     _equipped_header = ButtonOption(f"Selected Weapon: {core._weapon_name(session.weapon)}")
     _grade_header = NestedOption(

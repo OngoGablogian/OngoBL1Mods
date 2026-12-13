@@ -62,6 +62,8 @@ These keyboard shortcuts work while the Workshop is open:
 - Fixed the gun model on the item card being stretched.
 - Fixed the vending machine's backpack count going wrong (and below zero) after selling imported or duplicated gear.
 - Fixed a weapon or gear level changing when you change its Quality (from Tisrok's 1.0.87), and the Level slider now starts at 1.
+- Part lists show each part once under its current name, and only tag same-named parts (e.g. [DLC3]) when both are in the same list (from Tisrok's 1.0.89).
+- Added a Search Parts option to the weapon part lists. Search also finds parts by their old names.
 - Renamed "ITEM WORKSHOP - Shields / Grenades / Class Mods" to "Shields / Grenades / Class Mods".
 
 ## Credits

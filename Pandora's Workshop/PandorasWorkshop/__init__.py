@@ -96,7 +96,7 @@ _card_startup_ticks = 0
 _card_modal_hidden = False
 
 
-WORKSHOP_VERSION = "1.1.3"
+WORKSHOP_VERSION = "1.1.4"
 CARD_PREVIEW_ENABLED = True
 DEBUG_LOGGING = False
 _part_change_busy = False
@@ -180,16 +180,143 @@ def _number(value: float) -> str:
     return "+" + rendered if value > 0 else rendered
 
 
+# Same-name parts that appear together in the list being built or refreshed.
+# Tisrok's 1.0.89 compared against every part in the game, which tagged all
+# weapon materials because shields and class mods reuse their names
+# (Material_Dahl_1), even though those never share a list.
+_label_list_collisions: dict[tuple[str, str], set[str]] = {}
+_part_search_aliases = None
+
+def _part_search_text(part):
+    global _part_search_aliases
+    path = core._short(part)
+    canonical = core._canonical_part_path(path)
+    if _part_search_aliases is None:
+        _part_search_aliases = {}
+        for alias in core.ENHANCED_PART_ALIASES:
+            target = core._canonical_part_path(alias).lower()
+            _part_search_aliases.setdefault(target, []).append(alias)
+    slogan, basics, effects = _metadata_for(part)
+    # Legacy identifiers remain search keywords, never separate menu entries.
+    text = [path, canonical, slogan, *basics, *effects,
+            *_part_search_aliases.get(canonical.lower(), ())]
+    for candidate in dict.fromkeys((path, canonical)):
+        record = PART_METADATA.get(candidate)
+        if record:
+            text.extend(record[1])
+    raw = " ".join(text)
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", raw)
+    words = re.sub(r"[_.]+", " ", words)
+    return raw.casefold() + " " + words.casefold()
+
+def _part_label_key(part):
+    category = core._declared_category(part)
+    group = category if category in ("Materials", "Prefixes", "Titles") else core._family(part)
+    return (group.casefold(), core._leaf(part).casefold())
+
+def _part_identity(part):
+    return core._canonical_part_path(core._short(part)).lower()
+
+def _label_collisions(parts) -> dict[tuple[str, str], set[str]]:
+    index: dict[tuple[str, str], set[str]] = {}
+    for part in parts:
+        try:
+            index.setdefault(_part_label_key(part), set()).add(_part_identity(part))
+        except Exception:
+            continue
+    return {key: ids for key, ids in index.items() if len(ids) > 1}
+
+
+def _use_label_list(parts) -> dict[tuple[str, str], set[str]]:
+    """Label rows for this list; returns the previous setting to restore."""
+    global _label_list_collisions
+    previous = _label_list_collisions
+    _label_list_collisions = _label_collisions(parts)
+    return previous
+
+
+def _restore_label_list(previous: dict[tuple[str, str], set[str]]) -> None:
+    global _label_list_collisions
+    _label_list_collisions = previous
+
+
+def _part_collision_label(part, name):
+    """Disambiguate same-family leaves in one list without merging different objects."""
+    try:
+        identities = _label_list_collisions.get(_part_label_key(part), set())
+        identity = _part_identity(part)
+    except Exception:
+        return name
+    if len(identities) < 2:
+        return name
+    def origin(path):
+        package = path.split(".", 1)[0]
+        match = re.match(r"(dlc[0-9]+)_", package, re.I)
+        return match.group(1).upper() if match else package
+    tag = origin(identity)
+    if sum(origin(p) == tag for p in identities) > 1:
+        tag = identity.rsplit(".", 1)[0]
+    return f"[{tag}] {name}"
+
+def _unique_part_rows(parts):
+    seen = set()
+    result = []
+    for part in parts:
+        path = core._short(part)
+        destination = core._canonical_part_path(path)
+        key = destination.lower()
+        if key not in seen:
+            seen.add(key)
+            if destination.lower() != path.lower():
+                cls = part.class_name if isinstance(part, core.CatalogPart) else str(part.Class.Name)
+                part = core.CatalogPart(destination, cls)
+            result.append(part)
+    return result
+
+def _refresh_exact_part_rows(menu, parts, current, *, full_labels=False, global_search=False):
+    previous = _use_label_list(_unique_part_rows(parts))
+    try:
+        _refresh_exact_part_rows_now(menu, parts, current, full_labels=full_labels, global_search=global_search)
+    finally:
+        _restore_label_list(previous)
+
+
+def _refresh_exact_part_rows_now(menu, parts, current, *, full_labels=False, global_search=False):
+    focused = find_focused_item(menu)
+    match = re.match(r"^(.*\.item)\d+$", focused)
+    if match is None:
+        return
+    labels = {}
+    for part in _unique_part_rows(parts):
+        candidates = {_part_row_label(part, False), _part_row_label(part, True),
+                      _search_result_base_label(part), _search_result_label(part)}
+        for candidate in candidates:
+            labels.setdefault(candidate, []).append(part)
+    for index in range(max(_native_row_limit(), len(parts) + 16)):
+        path = f"{match.group(1)}{index}.mLabel.text"
+        shown = str(menu.GetVariableString(path))
+        candidates = labels.get(shown, [])
+        identities = {_part_identity(part): part for part in candidates}
+        # Never infer identity from a leaf shared by two definitions.
+        if len(identities) != 1:
+            continue
+        part = next(iter(identities.values()))
+        is_current = _same_object(part, current)
+        if global_search:
+            label = _search_result_label(part)
+        elif full_labels or ": " in shown:
+            label = _part_row_label(part, True) if is_current else _search_result_base_label(part)
+        else:
+            label = _part_row_label(part, is_current)
+        menu.SetVariableString(path, label)
+
+
 def _same_object(left: UObject | None, right: UObject | None) -> bool:
-    """Compare Unreal objects by canonical path, not transient Python wrapper identity."""
+    """Compare Unreal objects by canonical path, following part redirects."""
     if left is None or right is None:
         return left is None and right is None
     try:
-        left_path = core._short(left).lower()
-        right_path = core._short(right).lower()
-        left_path = core.ENHANCED_PART_ALIASES.get(left_path, left_path).lower()
-        right_path = core.ENHANCED_PART_ALIASES.get(right_path, right_path).lower()
-        return left_path == right_path
+        return _part_identity(left) == _part_identity(right)
     except Exception:
         return left == right
 
@@ -327,24 +454,16 @@ def _overview_part_name(part: UObject | None) -> str:
         return "None"
     leaf = core._leaf(part)
     family = core._family(part)
-    if family and family not in ("Unknown", "Shared / Materials"):
+    if family and family not in ("Unknown", "Shared / Materials", "Shared Materialparts"):
         return f"{family} - {leaf}"
     return leaf
 
 
 def _part_row_label(part: UObject, current: bool = False) -> str:
-    """Fit marked part names inside Enhanced's fixed-width highlighted row."""
-    # Selection rows need the unique database leaf.  Several materials expose
-    # deliberately tiny PartName values such as ``-A`` and ``-B``; those are
-    # useful on an item card, but ambiguous in a part browser.
-    name = core._leaf(part)
-    prefix = "[CURRENT] " if current else ""
-    # The selected-row mask fails unusually once the label reaches its limit:
-    # Bone Shredder displayed only the marker instead of clipping normally.
-    available = 38 - len(prefix)
-    if len(name) > available:
-        name = name[: max(1, available - 3)].rstrip() + "..."
-    return prefix + name
+    # The shared row fitter measures and fits the full text. Truncating here
+    # discards identity and can make different definitions look identical.
+    name = _part_collision_label(part, core._leaf(part))
+    return ("[CURRENT] " if current else "") + name
 
 
 def _search_result_label(part: UObject) -> str:
@@ -365,7 +484,7 @@ def _search_result_label(part: UObject) -> str:
     # distinguishing leaf.  Once marked current the destination weapon family
     # is already known, so spend the row width on the exact part name.
     if current:
-        return f"[CURRENT] {leaf}"
+        return _part_row_label(part, True)
     return _search_result_base_label(part)
 
 
@@ -373,7 +492,7 @@ def _search_result_base_label(part: UObject) -> str:
     """Return a stable unmarked search label for native-row matching."""
     # Full package paths all clip before the distinguishing leaf in the stock
     # pause SWF. Family + leaf preserves both the weapon type and exact part.
-    leaf = core._leaf(part)
+    leaf = _part_collision_label(part, core._leaf(part))
     family = core._family(part)
     category = core._declared_category(part)
     if "shared" in family.lower() or category in ("Prefixes", "Titles"):
@@ -890,44 +1009,11 @@ def _refresh_equipped_header() -> None:
     _equipped_header.display_name = f"Selected Weapon: {core._weapon_name(core._session.weapon)}"
 
 
-def _refresh_visible_part_rows(
-    field: str,
-    visible_parts: list[UObject],
-    full_labels: bool = False,
-) -> None:
-    """Move the [CURRENT] marker in the list which is presently visible."""
+def _refresh_visible_part_rows(field: str, visible_parts: list[UObject], full_labels: bool = False) -> None:
     if _active_pause_menu is None or core._session is None:
         return
-    focused = find_focused_item(_active_pause_menu)
-    match = re.match(r"^(.*\.item)\d+$", focused)
-    if match is None:
-        return
-    base = match.group(1)
     current = getattr(core._session.weapon.DefinitionData, field, None)
-    # Match what is actually drawn instead of relying on fixed row positions.
-    # Search and Preview can now move independently without shifting CURRENT
-    # markers onto the wrong part.
-    for index in range(max(_native_row_limit(), len(visible_parts) + 16)):
-        path = f"{base}{index}.mLabel.text"
-        shown = str(_active_pause_menu.GetVariableString(path))
-        if not shown:
-            continue
-        for part in visible_parts:
-            candidates = {
-                core._leaf(part),
-                _part_row_label(part, False),
-                _part_row_label(part, True),
-                _search_result_base_label(part),
-                f"[CURRENT] {core._leaf(part)}",
-            }
-            if shown in candidates:
-                _active_pause_menu.SetVariableString(
-                    path,
-                    _search_result_label(part)
-                    if full_labels
-                    else _part_row_label(part, _same_object(part, current)),
-                )
-                break
+    _refresh_exact_part_rows(_active_pause_menu, visible_parts, current, full_labels=full_labels)
 
 
 def _part_children(
@@ -938,6 +1024,8 @@ def _part_children(
     include_search: bool = True,
     full_labels: bool = False,
 ) -> list[Any]:
+    parts = _unique_part_rows(parts)
+    _use_label_list(parts)
     global _active_part_destination, _active_item_destination, _active_preview_part
     _active_part_destination = (slot_label, field, parts)
     _active_item_destination = None
@@ -1003,6 +1091,7 @@ def _show_search_results(
     complete: bool | str | None = None,
 ) -> None:
     _global_search_options.clear()
+    source = _unique_part_rows(source)
     query = query.strip().lower()
     if not query:
         core._notify("Search cancelled: no text entered.")
@@ -1022,8 +1111,7 @@ def _show_search_results(
         "title": "Titles", "titles": "Titles",
     }.get(query)
     for part in source:
-        slogan, basics, effects = _metadata_for(part)
-        searchable = " ".join((core._short(part), slogan, *basics, *effects)).lower()
+        searchable = _part_search_text(part)
         if (
             (category_query is not None and core._declared_category(part) == category_query)
             or (category_query is None and query in searchable)
@@ -1032,6 +1120,7 @@ def _show_search_results(
     if not matches:
         core._notify(f'No parts matched "{query}".')
         return
+    _use_label_list(matches)
     if _active_pause_menu is not None:
         if complete == "item":
             children = _item_part_children(slot_label, field, matches)
@@ -1121,10 +1210,14 @@ def _cursor_on_part_row(menu: UObject, parts: list[UObject]) -> bool:
     focused_label = _focused_label(menu)
     if not focused_label:
         return False
-    return any(
-        focused_label in (_part_row_label(part, False), _part_row_label(part, True), _search_result_label(part))
-        for part in parts
-    )
+    previous = _use_label_list(_unique_part_rows(parts))
+    try:
+        return any(
+            focused_label in (_part_row_label(part, False), _part_row_label(part, True), _search_result_label(part))
+            for part in parts
+        )
+    finally:
+        _restore_label_list(previous)
 
 
 @hook("WillowGame.WillowGFxMenuPause:HandleInputKey", hook_type=Type.PRE)
@@ -1359,64 +1452,24 @@ def _expand_workshop_rows(menu: UObject) -> None:
 
 
 def _refresh_visible_current_markers(menu: UObject) -> None:
-    """Refresh CURRENT markers after returning from a preview/detail page."""
     if core._session is None and _item_target is None:
         return
-    try:
-        focused = find_focused_item(menu)
-        match = re.match(r"^(.*\.item)\d+$", focused)
-        if match is None:
-            return
-        base = match.group(1)
-        if _active_part_destination is not None:
-            _label, field, parts = _active_part_destination
-            current = getattr(core._session.weapon.DefinitionData, field, None)
-            for index in range(_native_row_limit()):
-                path = f"{base}{index}.mLabel.text"
-                shown = str(menu.GetVariableString(path))
-                plain = shown.removeprefix("[CURRENT] ")
-                for part in parts:
-                    leaf = core._leaf(part)
-                    family_label = _search_result_base_label(part)
-                    if plain in (leaf, _part_row_label(part, False), family_label):
-                        is_current = _same_object(part, current)
-                        menu.SetVariableString(
-                            path,
-                            (f"[CURRENT] {leaf}" if is_current else family_label)
-                            if ":" in plain else _part_row_label(part, is_current),
-                        )
-                        break
-        if _active_item_destination is not None and _item_target is not None:
-            _label, field, parts = _active_item_destination
-            current = getattr(_item_target.DefinitionData, field, None)
-            for index in range(_native_row_limit()):
-                path = f"{base}{index}.mLabel.text"
-                shown = str(menu.GetVariableString(path))
-                plain = shown.removeprefix("[CURRENT] ")
-                for part in parts:
-                    leaf = core._leaf(part)
-                    if plain in (leaf, _part_row_label(part, False), _search_result_base_label(part)):
-                        menu.SetVariableString(path, _part_row_label(part, _same_object(part, current)))
-                        break
-        # Global search results can target any slot, so use their own
-        # all-slot CURRENT resolver rather than the last destination field.
-        for index in range(_native_row_limit()):
-            path = f"{base}{index}.mLabel.text"
-            shown = str(menu.GetVariableString(path))
-            plain = shown.removeprefix("[CURRENT] ")
-            for part, _option in _global_search_options:
-                leaf = core._leaf(part)
-                if plain in (leaf, _search_result_base_label(part)):
-                    menu.SetVariableString(path, _search_result_label(part))
-                    break
-    except Exception as exc:
-        logging.info(f"Pandora's Workshop could not refresh CURRENT markers: {exc}")
+    if _active_part_destination is not None and core._session is not None:
+        _label, field, parts = _active_part_destination
+        current = getattr(core._session.weapon.DefinitionData, field, None)
+        _refresh_exact_part_rows(menu, parts, current)
+    if _active_item_destination is not None and _item_target is not None:
+        _label, field, parts = _active_item_destination
+        current = getattr(_item_target.DefinitionData, field, None)
+        _refresh_exact_part_rows(menu, parts, current)
+    if _global_search_options:
+        _refresh_exact_part_rows(menu, [part for part, _option in _global_search_options], None, global_search=True)
 
 
 def _open_valid_slot(label: str, field: str, collection: str) -> None:
     session = core._session
     parts = [] if session is None else core._valid_parts(session, collection)
-    children = _part_children(label, field, parts, include_search=False) if parts else []
+    children = _part_children(label, field, parts) if parts else []
     if not children:
         children = [_button("No compatible parts found", "", lambda: None)]
     _open_nested(label, children)
@@ -2323,6 +2376,8 @@ def _open_item_part_preview(label: str, field: str, part: UObject, visible: list
 
 
 def _item_part_children(label: str, field: str, parts: list[UObject]) -> list[Any]:
+    parts = _unique_part_rows(parts)
+    _use_label_list(parts)
     global _active_item_destination, _active_part_destination, _active_preview_part
     _active_item_destination = (label, field, parts)
     _active_part_destination = None

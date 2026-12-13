@@ -141,8 +141,20 @@ def _short(value: Any) -> str:
     return text
 
 
+def _canonical_part_path(path: str) -> str:
+    """Follow confirmed cooked redirects; never merge merely similar parts."""
+    seen = set()
+    while path.lower() not in seen:
+        seen.add(path.lower())
+        target = ENHANCED_PART_ALIASES.get(path.lower())
+        if target is None:
+            return path
+        path = target
+    raise ValueError("Cycle in part redirect table")
+
+
 def _leaf(value: Any) -> str:
-    return _short(value).rsplit(".", 1)[-1]
+    return _canonical_part_path(_short(value)).rsplit(".", 1)[-1]
 
 
 def _weapon_name(weapon: UObject) -> str:
@@ -545,18 +557,11 @@ def _catalog(kind: str = "physical") -> list[UObject]:
     if kind not in _part_catalogs:
         paths = NAME_PART_PATHS if kind == "name" else PHYSICAL_PART_PATHS
         class_name = "WeaponNamePartDefinition" if kind == "name" else "WeaponPartDefinition"
-        # Collapse every cooked redirector onto its concrete destination. The
-        # first path remains the searchable/displayed legacy name, while only
-        # one live object is offered. This prevents duplicate Nemesis/Revenge
-        # rows without losing those familiar names from search.
-        unique: dict[str, str] = {}
+        unique = {}
         for path in paths:
-            identity = ENHANCED_PART_ALIASES.get(path.lower(), path).lower()
-            unique.setdefault(identity, path)
-        _part_catalogs[kind] = [
-            CatalogPart(path, class_name)
-            for path in unique.values()
-        ]
+            destination = _canonical_part_path(path)
+            unique.setdefault(destination.lower(), destination)
+        _part_catalogs[kind] = [CatalogPart(path, class_name) for path in unique.values()]
     return _part_catalogs[kind]
 
 

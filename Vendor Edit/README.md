@@ -1,0 +1,63 @@
+# Vendor Edit
+
+A **Borderlands GOTY Enhanced** mod for the [willow1-mod-manager](https://github.com/bl-sdk/willow1-mod-manager) that lets you edit your gear in game, using the vending machine menu.
+
+This is a port of apple1417's Borderlands 2 mod [Vendor Edit](https://github.com/apple1417/willow2-sdk-mods/tree/master/vendor_edit).
+
+## Features
+
+### Editing
+- Highlight a weapon, shield, grenade mod or class mod in your inventory and press the edit key. The vending machine menu opens, showing your item with every part it can use.
+- Switch tabs to change which part you're editing. The corner of the menu shows which tab you're on, and the text above your current item names the highlighted part.
+- Pick an item to swap to that part. It's free, and the menu stays open so you can keep editing.
+- Your real item isn't touched while you edit. When you leave the menu, it lists what you changed and asks if you want to apply it, discard it, or keep editing.
+- Every part the tab can use is always listed in the same order, including the one you have now, which is marked *(Current)*. The part you started with is marked *(Original)*. This replaces the menu's normal sorting.
+- Compare works as normal. Compare from your current item to see exactly what each part changes.
+- Only parts the game itself allows on that item are offered.
+
+### Tabs
+- **Weapons**: Body, Grip, Magazine, Barrel, Sight, Stock, Action, Accessory, Material, Prefix and Title.
+- **Gear**: Body, Left Side, Right Side, Material, Prefix and Title.
+- **Manufacturer**: parts the new manufacturer can't use are swapped for ones it can.
+- **Level**: your level, or 1, 5 or 10 levels up or down. If you raise equipped gear above your level, it moves to your backpack. An equipped weapon can show a lower level than the one you picked, since the game lowers it based on your weapon proficiency (by 1 for every 4 ranks).
+- Tabs with nothing to choose from are hidden.
+
+### Item Codes
+- **Copy Code**: copies the highlighted item's code to your clipboard.
+- **Paste Code**: creates a new item in your backpack from the code in your clipboard. It never changes an item you already have.
+- Uses the same codes as WillowTree and [Pandora's Workshop](https://github.com/OngoGablogian/OngoBL1Mods/tree/main/Pandora%27s%20Workshop), so you can share them between all three.
+- If a code has parts the game doesn't list for that item, you're asked before it's created.
+
+### Names
+- The prefix and title update to match the parts, like the game does. Unique names, and any you pick yourself, are kept.
+
+## Controls
+- **Edit Item**: default F9.
+- **Edit Item (Controller)**: Left Stick Click, Left Trigger, Right Trigger or None (default Left Stick Click).
+- **Copy Code**: default F10.
+- **Paste Code**: default F11.
+- **Reopen Inventory After Editing**: go back to your inventory when you close the menu (off by default).
+
+## Changes From the Original
+- Part types are tabs in one menu, instead of a separate menu you pick from first.
+- Changes are only applied once you confirm them.
+- Item codes use the WillowTree format, instead of the original's own.
+
+## Requirements
+
+- Borderlands GOTY Enhanced
+- [willow1-mod-manager](https://github.com/bl-sdk/willow1-mod-manager) (the Python SDK)
+
+## Installation
+
+1. Download [`VendorEdit.sdkmod`](https://github.com/OngoGablogian/OngoBL1Mods/raw/refs/heads/main/Vendor%20Edit/VendorEdit.sdkmod) from this repository.
+2. Copy it into your `sdk_mods` folder, inside your Borderlands install's `Binaries` folder.
+3. Start the game and open **Mods** from the main menu.
+4. Choose **Vendor Edit** and make sure it's enabled.
+
+## Co-op
+- Untested. Only the host can edit items or paste codes.
+
+## Credits
+- **apple1417** for the original [Vendor Edit](https://github.com/apple1417/willow2-sdk-mods/tree/master/vendor_edit) (GPL-3.0 License).
+- **Tisrok** for [Pandora's Workshop](https://github.com/OngoGablogian/OngoBL1Mods/tree/main/Pandora%27s%20Workshop), which the list of renamed parts is from (MIT License).

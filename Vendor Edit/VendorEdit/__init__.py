@@ -27,7 +27,14 @@ from . import dialog, vendor_movie
 from .codes import CodeError, export_code, parse_code
 from .editor import discard_preview, open_editor
 from .inventory import create_item, has_backpack_room, is_authority, spawn_preview
-from .parts import is_supported, is_supported_class, unlisted_parts
+from .parts import (
+    is_artifact_definition,
+    is_supported,
+    is_supported_gear,
+    match_artifact_balance,
+    survives_loading,
+    unlisted_parts,
+)
 from .ticks import SETTLE_TICKS, run_later
 
 __version__: str
@@ -46,33 +53,29 @@ CONTROLLER_KEYS = {
     "Right Trigger": "XboxTypeS_RightTrigger",
 }
 
+# The mod menu shows an extra "(...)" button for each keybind with a description, even though the
+# keybind itself is on another page, so don't give them any
 edit_bind = KeybindOption(
     "Edit Item",
     "F9",
-    description="While in your inventory, press this key on an item to start editing.",
 )
 controller_bind = SpinnerOption(
     "Edit Item (Controller)",
-    "Left Stick Click",
+    "None",
     list(CONTROLLER_KEYS),
     description="While in your inventory, press this button on an item to start editing.",
 )
 copy_bind = KeybindOption(
     "Copy Code",
     "F10",
-    description="While in your inventory, press this key to copy an item's code to your clipboard.",
 )
 paste_bind = KeybindOption(
     "Paste Code",
     "F11",
-    description=(
-        "While in your inventory, press this key to create a new item from the code in your"
-        " clipboard. This never changes any of your existing items."
-    ),
 )
 reopen_inventory = BoolOption(
     "Reopen Inventory After Editing",
-    False,
+    True,
     description="If to go back to your inventory after you finish editing an item.",
 )
 
@@ -159,13 +162,25 @@ def paste_code(_movie: UObject) -> None:
     preview: UObject | None = None
     try:
         weapon, def_data = parse_code(clipboard_paste() or "")
-        cls = find_class("WillowWeapon") if weapon else def_data.ItemDefinition.InventoryClass
-        if cls is None or not is_supported_class(cls):
-            raise CodeError("Only weapons, shields, grenade mods and class mods can be pasted.")
+        if weapon:
+            cls = find_class("WillowWeapon")
+        else:
+            cls = def_data.ItemDefinition.InventoryClass
+            if not is_supported_gear(cls, def_data.ItemDefinition):
+                raise CodeError(
+                    "Only weapons, shields, grenade mods, class mods and artifacts can be pasted.",
+                )
+            if is_artifact_definition(def_data.ItemDefinition) and not survives_loading(
+                def_data,
+                weapon=False,
+            ):
+                # The balance might be for a different element or character, e.g. if edited by hand
+                match_artifact_balance(def_data)
         # Make sure this works before adding anything to your inventory
         preview = spawn_preview(cls, def_data)
         name = preview.GetShortHumanReadableName()
         unlisted = unlisted_parts(preview)
+        survives = survives_loading(def_data, weapon=weapon)
     except Exception as ex:  # noqa: BLE001
         dialog.show_error(str(ex) if isinstance(ex, CodeError) else f"couldn't use this code: {ex}")
         return
@@ -182,8 +197,17 @@ def paste_code(_movie: UObject) -> None:
         logging.info(f"[Vendor Edit] created {name} from a code")
         dialog.show_message(f"Added {name} to your backpack.")
 
-    if not unlisted:
+    if survives and not unlisted:
         create()
+        return
+    if not survives:
+        logging.warning(f"[Vendor Edit] the code for {name} fails the game's own check")
+        dialog.ask(
+            "Create this item?",
+            f"WARNING: The game will delete {name} when you next load your save, since its parts"
+            " don't go together.",
+            {"Create It": create, "Cancel": lambda: None},
+        )
         return
 
     logging.warning(f"[Vendor Edit] unlisted parts in the code for {name}: {', '.join(unlisted)}")
@@ -204,7 +228,9 @@ def get_selected_item(movie: UObject) -> UObject | None:
     if item is None:
         return None
     if not is_supported(item):
-        dialog.show_error("only weapons, shields, grenade mods and class mods are supported.")
+        dialog.show_error(
+            "only weapons, shields, grenade mods, class mods and artifacts are supported.",
+        )
         return None
     return item
 

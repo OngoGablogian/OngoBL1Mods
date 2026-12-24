@@ -1,6 +1,6 @@
 [project]
 name = "VendorEdit"
-version = "1.0.0"
+version = "1.0.1"
 authors = [{ name = "Ongo" }, { name = "apple1417" }]
 description = """Edit the parts, manufacturer and level of your gear in game, using the vending machine menu. Ported from apple1417's Borderlands 2 mod "Vendor Edit".
 
@@ -11,4 +11,4 @@ name = "Vendor Edit"
 license = { name = "GPL3", url = "https://choosealicense.com/licenses/gpl-3.0/" }
 supported_games = ["BL1E"]
 download = "https://github.com/OngoGablogian/OngoBL1Mods/raw/refs/heads/main/Vendor%20Edit/VendorEdit.sdkmod"
-version = "1.0.0"
+version = "1.0.1"

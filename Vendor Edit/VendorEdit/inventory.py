@@ -47,7 +47,11 @@ def spawn_preview(
 
 
 def _discard(manager: UObject, inv: UObject) -> None:
-    """Fully removes an item from the player's inventory, equipped or not."""
+    """Removes a single item from the player's inventory, equipped or not."""
+    if inv.Quantity > 1:
+        # Only take one from the stack
+        inv.Quantity -= 1
+        return
     if inv in list(manager.Backpack):
         manager.RemoveInventoryFromBackpack(inv)
     else:
@@ -120,7 +124,7 @@ def replace_item(inv: UObject, def_data: WrappedStruct) -> UObject:
     just do the same with different data.
 
     Args:
-        inv: The item to replace. Destroyed by this call.
+        inv: The item to replace. Destroyed by this call, unless it's a stack.
         def_data: The definition data of the new item.
     Returns:
         The new item.

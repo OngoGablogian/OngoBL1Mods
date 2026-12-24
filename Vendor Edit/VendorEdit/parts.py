@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import unrealsdk
-from mods_base import get_pc
+from mods_base import ObjectFlags, get_pc
 from unrealsdk import logging
 from unrealsdk.unreal import UClass, UObject, WrappedStruct
 
@@ -17,6 +17,9 @@ BLOCKED_PARTS = {"gd_weap_shared_materialparts.manufacturermaterials.material_co
 
 # Each preview is a real item, so keep absurdly long lists in check
 MAX_CANDIDATES = 80
+
+# The range WillowTree uses
+MAX_QUALITY = 5
 
 LEVEL_STEPS = (-10, -5, -1, 1, 5, 10)
 
@@ -40,6 +43,7 @@ class Slot:
 
 
 LEVEL = Slot("Level", "ManufacturerGradeIndex")
+QUALITY = Slot("Quality", "ManufacturerGradeIndex")
 MANUFACTURER = Slot("Manufacturer", "ManufacturerDefinition")
 
 WEAPON_PARTS = tuple(
@@ -75,24 +79,68 @@ ITEM_NAMES = (
     Slot("Title", "TitleItemNamePartDefinition", "TitleList", is_name=True),
 )
 
+# Artifacts are made of the same parts as other gear, but they only use two of them
+ELEMENT = Slot("Element", "RightSideItemPartDefinition", "RightSideParts", "RightSidePartData")
+ARTIFACT_LEVEL = Slot(
+    "Artifact Level",
+    "LeftSideItemPartDefinition",
+    "LeftSideParts",
+    "LeftSidePartData",
+)
+ARTIFACT_PARTS = (
+    ITEM_PARTS[0],
+    ELEMENT,
+    ARTIFACT_LEVEL,
+    ITEM_PARTS[3],
+)
+ARTIFACT_PACKAGE = "gd_ElementalUpgrade"
+# Which character can use an artifact is part of its base definition, there's one for each of them
+CHARACTER = Slot("Character", "ItemDefinition")
+CHARACTERS = ("Brick", "Lilith", "Mordecai", "Roland")
+ARTIFACT_DEFINITION_PREFIX = "ElementalArtifact_"
+# Every character has a skill for each combination of these. Some artifacts only list the parts they
+# spawn with, so we need to know the rest ourselves.
+ARTIFACT_OPTIONS = {
+    ELEMENT: tuple(
+        f"{ARTIFACT_PACKAGE}.RightSide.RightSide_{x}"
+        for x in ("Corrosive", "Explosive", "Incendiary", "Shock")
+    ),
+    ARTIFACT_LEVEL: tuple(f"{ARTIFACT_PACKAGE}.LeftSide.LeftSide_Level{x}" for x in range(1, 7)),
+}
+
 
 def is_weapon(inv: UObject) -> bool:
     return inv.Class._inherits(unrealsdk.find_class("WillowWeapon"))
 
 
-def is_supported_class(cls: UClass) -> bool:
-    """Weapons, shields, grenade mods and class mods can be edited. Consumables and SDUs can't."""
-    return any(
-        cls._inherits(unrealsdk.find_class(x)) for x in ("WillowWeapon", "WillowEquipAbleItem")
+def is_artifact_definition(item_def: UObject | None) -> bool:
+    # Artifacts share their class with every other consumable, so need to go by name
+    return path_of(item_def).lower().startswith(f"{ARTIFACT_PACKAGE.lower()}.")
+
+
+def is_artifact(inv: UObject) -> bool:
+    return not is_weapon(inv) and is_artifact_definition(inv.DefinitionData.ItemDefinition)
+
+
+def is_supported_gear(cls: UClass | None, item_def: UObject) -> bool:
+    """Shields, grenade mods, class mods and artifacts can be edited. Other consumables can't."""
+    if cls is None:
+        return False
+    if cls._inherits(unrealsdk.find_class("WillowEquipAbleItem")):
+        return True
+    return cls._inherits(unrealsdk.find_class("WillowUsableItem")) and is_artifact_definition(
+        item_def,
     )
 
 
 def is_supported(inv: UObject) -> bool:
-    return is_supported_class(inv.Class)
+    return is_weapon(inv) or is_supported_gear(inv.Class, inv.DefinitionData.ItemDefinition)
 
 
 def part_slots(inv: UObject) -> tuple[Slot, ...]:
-    return WEAPON_PARTS if is_weapon(inv) else ITEM_PARTS
+    if is_weapon(inv):
+        return WEAPON_PARTS
+    return ARTIFACT_PARTS if is_artifact(inv) else ITEM_PARTS
 
 
 def name_slots(inv: UObject) -> tuple[Slot, ...]:
@@ -103,8 +151,36 @@ def path_of(obj: UObject | None) -> str:
     return "" if obj is None else obj._path_name()
 
 
+def survives_loading(def_data: WrappedStruct, *, weapon: bool) -> bool:
+    """
+    Checks if the game will keep an item when loading a save.
+
+    It runs this same check on everything in the save, and silently skips anything which fails.
+    """
+    pc = get_pc()
+    try:
+        if weapon:
+            return bool(pc.ValidateWeaponDefinition(def_data))
+        return bool(pc.ValidateItemDefinition(def_data))
+    except Exception as ex:  # noqa: BLE001
+        logging.warning(f"[Vendor Edit] couldn't check if the game will keep this item: {ex!r}")
+        return True
+
+
 def leaf_of(obj: UObject | None) -> str:
     return "None" if obj is None else str(obj.Name)
+
+
+def label_of(slot: Slot, part: UObject | None) -> str:
+    """Gets the name to show for a part."""
+    name = leaf_of(part)
+    if slot is ELEMENT:
+        return name.removeprefix("RightSide_")
+    if slot is ARTIFACT_LEVEL:
+        return name.removeprefix("LeftSide_Level")
+    if slot is CHARACTER:
+        return name.removeprefix(ARTIFACT_DEFINITION_PREFIX)
+    return name
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -129,12 +205,17 @@ def pack_grade(quality: int, level: int) -> int:
     return packed - 0x100000000 if packed & 0x80000000 else packed
 
 
+def quality_of(inv: UObject) -> int:
+    return unpack_grade(int(inv.DefinitionData.ManufacturerGradeIndex))[0]
+
+
 def card_level(level: int) -> int:
     """Converts an item's internal level to the one shown on its card."""
     return max(level - CARD_LEVEL_OFFSET, 1)
 
 
 def level_is_editable(inv: UObject) -> bool:
+    """Checks if an item's quality and level can be changed."""
     # These balances use the whole number as a level curve, rather than splitting it in two
     balance = inv.DefinitionData.BalanceDefinition
     return balance is not None and not balance.bInterpolateExpLevel
@@ -167,6 +248,31 @@ def _balance_chain(def_data: WrappedStruct) -> Iterator[UObject]:
 def _base_definition(inv: UObject) -> UObject:
     def_data = inv.DefinitionData
     return def_data.WeaponTypeDefinition if is_weapon(inv) else def_data.ItemDefinition
+
+
+# Paths we've already tried and failed to load, so that we don't keep retrying, since it's slow
+_missing_paths: set[str] = set()
+
+
+def _find_or_load(cls: str, path: str) -> UObject | None:
+    """Finds an object which might not be loaded, if nothing in the current level uses it."""
+    if path in _missing_paths:
+        return None
+    for attempt in range(2):
+        if attempt == 1:
+            try:
+                unrealsdk.load_package(path.split(".", 1)[0])
+            except Exception:  # noqa: BLE001
+                break
+        try:
+            obj = unrealsdk.find_object(cls, path)
+        except ValueError:
+            continue
+        obj.ObjectFlags |= ObjectFlags.KEEP_ALIVE
+        return obj
+    logging.warning(f"[Vendor Edit] couldn't find {path}")
+    _missing_paths.add(path)
+    return None
 
 
 def _entries(inv: UObject, slot: Slot) -> list[Any]:
@@ -210,6 +316,10 @@ def _allowed_parts(
         if path in found or path in BLOCKED_PARTS or not _allowed_for(entry, manufacturer):
             continue
         found[path] = part
+    if is_artifact(inv):
+        for name in ARTIFACT_OPTIONS.get(slot, ()):
+            if (part := _find_or_load("ItemPartDefinition", name)) is not None:
+                found.setdefault(path_of(part).lower(), part)
     return [found[path] for path in sorted(found)]
 
 
@@ -309,6 +419,61 @@ def _manufacturers(inv: UObject) -> list[UObject]:
 
 
 # ---------------------------------------------------------------------------------------------------
+# Artifacts
+# ---------------------------------------------------------------------------------------------------
+def match_artifact_balance(def_data: WrappedStruct) -> bool:
+    """
+    Makes an artifact's balance match its character and element.
+
+    There's a balance for each combination, which only allows that one. The game throws the artifact
+    away when loading your save if they don't match.
+
+    Args:
+        def_data: The artifact's definition data. Edited in place.
+    Returns:
+        True if we found a matching balance.
+    """
+    character = label_of(CHARACTER, def_data.ItemDefinition)
+    element = label_of(ELEMENT, def_data.RightSideItemPartDefinition)
+    original = def_data.BalanceDefinition
+
+    fallback: UObject | None = None
+    for path in (
+        f"gd_customitems.Items.CustomItem_Elemental_{character}_{element}",
+        f"gd_itemgrades.ElementalUpgrades.ItemGrade_Elemental_{character}",
+    ):
+        balance = _find_or_load("InventoryBalanceDefinition", path)
+        if balance is None:
+            continue
+        def_data.BalanceDefinition = balance
+        if survives_loading(def_data, weapon=False):
+            return True
+        fallback = fallback or balance
+
+    # We warn about it before you apply this
+    def_data.BalanceDefinition = fallback or original
+    return fallback is not None
+
+
+def _with_character(inv: UObject, character: str) -> WrappedStruct | None:
+    """
+    Gets the def data for the same artifact, for another character.
+
+    Returns:
+        The new def data, or None if there's no valid way to make this swap.
+    """
+    item_def = _find_or_load(
+        "ItemDefinition",
+        f"{ARTIFACT_PACKAGE}.A_Item.{ARTIFACT_DEFINITION_PREFIX}{character}",
+    )
+    if item_def is None:
+        return None
+    new_def = copy(inv.DefinitionData)
+    new_def.ItemDefinition = item_def
+    return new_def if match_artifact_balance(new_def) else None
+
+
+# ---------------------------------------------------------------------------------------------------
 # Public interface
 # ---------------------------------------------------------------------------------------------------
 @dataclass
@@ -350,6 +515,16 @@ def get_candidates(
             out.append(Candidate(new_def, f"Level {card_level(new_level)}", new_level, is_current))
         return out
 
+    if slot is QUALITY:
+        for new_quality in sorted({*range(MAX_QUALITY + 1), quality}):
+            new_def = copy(def_data)
+            is_current = new_quality == quality
+            if not is_current:
+                # The level tables are per quality, so pin the current one
+                new_def.ManufacturerGradeIndex = pack_grade(new_quality, level)
+            out.append(Candidate(new_def, f"Quality {new_quality}", level, is_current))
+        return out
+
     if slot is MANUFACTURER:
         current = path_of(def_data.ManufacturerDefinition)
         for manufacturer in _manufacturers(inv):
@@ -365,27 +540,61 @@ def get_candidates(
             out.append(Candidate(new_def, leaf_of(manufacturer), level))
         return out
 
+    if slot is CHARACTER:
+        current = label_of(slot, def_data.ItemDefinition)
+        for character in CHARACTERS:
+            is_current = character == current
+            new_def = copy(def_data) if is_current else _with_character(inv, character)
+            if new_def is None:
+                continue
+            if not is_current and level_is_editable(inv):
+                # The level tables are per character, so pin the current one
+                new_def.ManufacturerGradeIndex = pack_grade(quality, level)
+            out.append(Candidate(new_def, character, level, is_current))
+        return out
+
     current = path_of(getattr(def_data, slot.field)).lower()
     for part in part_candidates(inv, slot, extra):
         new_def = copy(def_data)
         setattr(new_def, slot.field, part)
-        out.append(Candidate(new_def, leaf_of(part), level, path_of(part).lower() == current))
+        is_current = path_of(part).lower() == current
+        if slot is ELEMENT and not is_current:
+            # Artifacts are named after their element
+            prefix = _find_or_load(
+                "ItemNamePartDefinition",
+                f"{ARTIFACT_PACKAGE}.Prefix.Prefix_{label_of(slot, part)}",
+            )
+            if prefix is not None:
+                new_def.PrefixItemNamePartDefinition = prefix
+        if not is_current and (
+            slot is ELEMENT
+            or (slot is ARTIFACT_LEVEL and not survives_loading(new_def, weapon=False))
+        ):
+            match_artifact_balance(new_def)
+            if level_is_editable(inv):
+                # The level tables are per balance, so pin the current one
+                new_def.ManufacturerGradeIndex = pack_grade(quality, level)
+        out.append(Candidate(new_def, label_of(slot, part), level, is_current))
     return out
 
 
 def get_slots(inv: UObject) -> list[Slot]:
     """Gets all the slots which have at least one alternative."""
     slots: list[Slot] = []
-    for slot in (*part_slots(inv), *name_slots(inv)):
+    # An artifact's name always follows its element
+    names = () if is_artifact(inv) else name_slots(inv)
+    for slot in (*part_slots(inv), *names):
         try:
             if len(part_candidates(inv, slot)) > 1:
                 slots.append(slot)
         except Exception as ex:  # noqa: BLE001
             logging.warning(f"[Vendor Edit] couldn't read the {slot.label} parts: {ex!r}")
+    if is_artifact(inv):
+        slots.append(CHARACTER)
     if len(_manufacturers(inv)) > 1:
         slots.append(MANUFACTURER)
     if level_is_editable(inv):
-        slots.append(LEVEL)
+        slots += [QUALITY, LEVEL]
     return slots
 
 
@@ -399,17 +608,20 @@ def unlisted_parts(inv: UObject) -> list[str]:
         if part is None and not allowed:
             continue
         if path_of(part).lower() not in {path_of(x).lower() for x in allowed}:
-            out.append(f"{slot.label}: {leaf_of(part)}")
+            out.append(f"{slot.label}: {label_of(slot, part)}")
     return out
 
 
 def describe_changes(before: UObject, after: UObject) -> list[str]:
     """Gets a description of each difference between two versions of the same item."""
     out: list[str] = []
-    for slot in (*part_slots(before), MANUFACTURER, *name_slots(before)):
+    base = (CHARACTER,) if is_artifact(before) else ()
+    for slot in (*base, *part_slots(before), MANUFACTURER, *name_slots(before)):
         old, new = (getattr(x.DefinitionData, slot.field) for x in (before, after))
         if path_of(old) != path_of(new):
-            out.append(f"{slot.label}: {leaf_of(old)} to {leaf_of(new)}")
+            out.append(f"{slot.label}: {label_of(slot, old)} to {label_of(slot, new)}")
+    if level_is_editable(before) and (old := quality_of(before)) != (new := quality_of(after)):
+        out.append(f"Quality: {old} to {new}")
     if (old_level := int(before.GetExpLevel())) != (new_level := int(after.GetExpLevel())):
         out.append(f"Level: {card_level(old_level)} to {card_level(new_level)}")
     return out

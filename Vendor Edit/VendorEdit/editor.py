@@ -10,10 +10,12 @@ from unrealsdk import logging
 from unrealsdk.unreal import UObject, WeakPointer, WrappedStruct
 
 from . import dialog, vendor_movie
-from .inventory import replace_item, spawn_preview
+from .codes import export_code
+from .inventory import create_item, has_backpack_room, replace_item, spawn_preview
 from .parts import (
     LEVEL,
     MANUFACTURER,
+    QUALITY,
     Candidate,
     Slot,
     card_level,
@@ -21,9 +23,14 @@ from .parts import (
     get_candidates,
     get_slots,
     has_unique_name,
-    leaf_of,
+    is_artifact,
+    is_weapon,
+    label_of,
     name_slots,
     path_of,
+    quality_of,
+    survives_loading,
+    unpack_grade,
 )
 from .ticks import run_later
 
@@ -68,7 +75,11 @@ class Session:
             raise RuntimeError("there's nothing to change on this item")
         self.slot_idx = 0
         # Name parts carry stats, and are what make a lot of uniques unique, so leave those alone
-        self.keep_name = has_unique_name(item.DefinitionData, name_slots(item))
+        # We already rename artifacts to match their element
+        self.keep_name = is_artifact(item) or has_unique_name(
+            item.DefinitionData,
+            name_slots(item),
+        )
         self.past_parts = {}
         self.previews = []
         self.page = None
@@ -101,7 +112,9 @@ class Session:
             preview = spawn_preview(
                 self.item.Class,
                 candidate.def_data,
-                regenerate_names=not (slot.is_name or self.keep_name or candidate.is_current),
+                regenerate_names=not (
+                    slot.is_name or slot is QUALITY or self.keep_name or candidate.is_current
+                ),
             )
             if int(preview.GetExpLevel()) != candidate.level:
                 logging.dev_warning(f"[Vendor Edit] skipping {candidate.label}: wrong level")
@@ -114,7 +127,8 @@ class Session:
     def update_page(self) -> vendor_movie.Page:
         self.page = vendor_movie.Page(
             title=self.slot.label,
-            counter=f"{self.slot_idx + 1} / {len(self.slots)}",
+            # This goes in the box for the item of the day's timer, which only fits about "12:34"
+            counter=f"{self.slot_idx + 1}/{len(self.slots)}",
             featured=self.draft,
             featured_label="Edited" if describe_changes(self.item, self.draft) else "Current",
             items=[x for x, _ in self.previews],
@@ -126,6 +140,9 @@ class Session:
     def is_original(self, candidate: Candidate) -> bool:
         if self.slot is LEVEL:
             return candidate.level == int(self.item.GetExpLevel())
+        if self.slot is QUALITY:
+            grade = int(candidate.def_data.ManufacturerGradeIndex)
+            return unpack_grade(grade)[0] == quality_of(self.item)
         original, part = (
             getattr(x, self.slot.field) for x in (self.item.DefinitionData, candidate.def_data)
         )
@@ -143,7 +160,9 @@ class Session:
 
         if self.slot is LEVEL:
             return f"Level {card_level(int(self.draft.GetExpLevel()))}"
-        return leaf_of(getattr(self.draft.DefinitionData, self.slot.field))
+        if self.slot is QUALITY:
+            return f"Quality {quality_of(self.draft)}"
+        return label_of(self.slot, getattr(self.draft.DefinitionData, self.slot.field))
 
     def on_change_tab(self, direction: int) -> None:
         self.slot_idx = (self.slot_idx + direction) % len(self.slots)
@@ -159,7 +178,7 @@ class Session:
         self.draft = self.spawn_draft(item.DefinitionData)
         discard_preview(old_draft)
 
-        if slot not in (LEVEL, MANUFACTURER):
+        if slot not in (LEVEL, QUALITY, MANUFACTURER):
             self.past_parts.setdefault(slot, []).append(
                 getattr(old_draft.DefinitionData, slot.field),
             )
@@ -199,17 +218,30 @@ class Session:
         if len(changes) > len(lines):
             lines.append(f"...and {len(changes) - len(lines)} more")
         if self.item.bReadied and not self.draft.CanBeUsedBy(get_pc().GetInventoryPawn()):
-            lines += ["", "You can't equip this at its new level, so it'll go in your backpack."]
+            lines += [
+                "",
+                "You can't equip this at its new level, so applying moves it to your backpack.",
+            ]
+
+        if not survives_loading(self.draft.DefinitionData, weapon=is_weapon(self.item)):
+            logging.warning(
+                f"[Vendor Edit] fails the game's own check: {export_code(self.draft).split()}",
+            )
+            lines += ["", "WARNING: The game will delete this item when you next load your save."]
+
+        options = {"Apply Changes": self.apply}
+        if has_backpack_room():
+            options["Save as Copy"] = self.save_copy
+        else:
+            lines += ["", "Your backpack is full, so you can't save this as a copy."]
+        # The dialog only fits four buttons on a page
+        options |= {"Discard Changes": vendor_movie.close, "Keep Editing": lambda: None}
 
         try:
             dialog.ask(
                 "Apply your changes?",
                 "\n".join(lines),
-                {
-                    "Apply Changes": self.apply,
-                    "Discard Changes": vendor_movie.close,
-                    "Keep Editing": lambda: None,
-                },
+                options,
             )
         except Exception as ex:  # noqa: BLE001
             # Don't leave you stuck in the menu
@@ -229,6 +261,22 @@ class Session:
             )
         except Exception as ex:  # noqa: BLE001
             self.error = f"couldn't apply your changes: {ex}"
+        finally:
+            vendor_movie.close()
+
+    def save_copy(self) -> None:
+        """Adds the edited item to your backpack as a new item, leaving the original alone."""
+        if not vendor_movie.is_open():
+            return
+        changes = describe_changes(self.item, self.draft)
+        try:
+            new_item = create_item(self.draft.DefinitionData, weapon=is_weapon(self.item))
+            logging.info(
+                f"[Vendor Edit] saved a copy of {new_item.GetShortHumanReadableName()}: "
+                + ", ".join(changes),
+            )
+        except Exception as ex:  # noqa: BLE001
+            self.error = f"couldn't save a copy: {ex}"
         finally:
             vendor_movie.close()
 

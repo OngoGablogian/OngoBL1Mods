@@ -16,7 +16,7 @@ from mods_base import ObjectFlags
 from unrealsdk.unreal import UObject, WrappedStruct
 
 from .part_redirects import ALL_PART_REDIRECTS
-from .parts import BLOCKED_PARTS, is_weapon, pack_grade, path_of, unpack_grade
+from .parts import BLOCKED_PARTS, MAX_QUALITY, is_weapon, pack_grade, path_of, unpack_grade
 
 # Each field, and the class it must be, in the order they're written
 WEAPON_FIELDS = {
@@ -59,7 +59,6 @@ NUM_TRAILING = 4
 JSON_FORMAT = "PandorasWorkshopItem/1"
 RE_PATH = re.compile(r"[\w\-]+(\.[\w\-]+)+")
 
-MAX_QUALITY = 5
 MAX_LEVEL_LINE = 71
 
 

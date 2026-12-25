@@ -37,11 +37,11 @@ __all__: tuple[str, ...] = (
     "wait_until_stable",
 )
 
-BACKUP_PREFIX = "SaveData_"
+BACKUP_PREFIX = "BorderlandsGOTYBackup_"
 TIMESTAMP_FORMAT = "%Y-%m-%d_%H-%M-%S"
 PARTIAL_SUFFIX = ".partial"
 
-# SaveData_2026-11-17_21-30-05.zip, or SaveData_2026-11-17_21-30-05_2.zip on a name collision
+# BorderlandsGOTYBackup_2026-11-17_21-30-05.zip, with _2 added before the .zip on a name collision
 BACKUP_NAME_RE = re.compile(
     r"^" + re.escape(BACKUP_PREFIX) + r"(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})(?:_(\d+))?\.zip$",
 )
@@ -135,6 +135,29 @@ def _snapshot(save_dir: Path) -> tuple[tuple[str, int, int], ...] | None:
     except OSError:
         return None
     return tuple(sorted(entries))
+
+
+# How many times to try reading the saves if the game is writing to them, and how long between tries
+READ_ATTEMPTS = 8
+READ_RETRY_DELAY = 0.25
+
+
+def _read_consistent(save_dir: Path, backup_dir: Path) -> list[_SaveFile]:
+    """Reads the save folder, retrying if the game changed or locked any file along the way."""
+    problem = "the game kept writing to them"
+    for attempt in range(READ_ATTEMPTS):
+        if attempt > 0:
+            time.sleep(READ_RETRY_DELAY)
+        before = _snapshot(save_dir)
+        try:
+            files = _read_save_files(save_dir, backup_dir)
+        except (PermissionError, FileNotFoundError) as ex:
+            # The game has the file open, or replaced it between us listing it and opening it
+            problem = str(ex)
+            continue
+        if before is not None and before == _snapshot(save_dir):
+            return files
+    raise BackupError(f"Couldn't read your saves, so no backup was made: {problem}")
 
 
 def wait_until_stable(
@@ -266,6 +289,12 @@ def send_to_recycle_bin(path: Path) -> None:
     if not hasattr(ctypes, "windll"):
         raise OSError("The Recycle Bin is only available on Windows.")
 
+    # Network and removable drives have no Recycle Bin, Windows would delete the file for good
+    DRIVE_FIXED = 3  # noqa: N806
+    drive = os.path.splitdrive(os.path.abspath(path))[0] + "\\"
+    if ctypes.windll.kernel32.GetDriveTypeW(drive) != DRIVE_FIXED:  # type: ignore
+        raise OSError(f"There's no Recycle Bin on {drive}")
+
     class SHFILEOPSTRUCTW(ctypes.Structure):
         # shellapi.h packs this struct to 1 byte on 32-bit Windows, natural alignment on 64-bit
         _pack_ = 1 if ctypes.sizeof(ctypes.c_void_p) == 4 else 8
@@ -358,7 +387,7 @@ def make_backup(
     # A backup folder inside the save folder is allowed (it's skipped when zipping), as is one that
     # contains the save folder (pruning only ever deletes files matching our own naming scheme).
 
-    files = _read_save_files(save_dir, backup_dir)
+    files = _read_consistent(save_dir, backup_dir)
     if not files:
         raise BackupError(f"No files found in the save folder:\n{save_dir}")
 

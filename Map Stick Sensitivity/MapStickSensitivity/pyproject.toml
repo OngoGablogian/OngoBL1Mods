@@ -1,0 +1,14 @@
+[project]
+name = "MapStickSensitivity"
+version = "1.0.0"
+authors = [{ name = "Ongo" }]
+description = """Lowers the controller's left stick sensitivity while scrolling around the map, without changing any other stick or mouse sensitivity.
+
+https://github.com/OngoGablogian/OngoBL1Mods"""
+
+[tool.sdkmod]
+name = "Map Stick Sensitivity"
+license = { name = "GPL3", url = "https://choosealicense.com/licenses/gpl-3.0/" }
+supported_games = ["BL1", "BL1E"]
+download = "https://github.com/OngoGablogian/OngoBL1Mods/raw/refs/heads/main/Map%20Stick%20Sensitivity/MapStickSensitivity.sdkmod"
+version = "1.0.0"

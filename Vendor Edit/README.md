@@ -29,7 +29,7 @@ This is a port of apple1417's Borderlands 2 mod [Vendor Edit](https://github.com
 ### Item Codes
 - **Copy Code**: copies the highlighted item's code to your clipboard.
 - **Paste Code**: creates a new item in your backpack from the code in your clipboard. It never changes an item you already have.
-- Works with weapons, shields, grenade mods, class mods and elemental artifacts.
+- Works with weapons, shields, grenade mods, class mods, elemental artifacts and Backpack SDUs. Backpack SDUs can only be copied and pasted, not edited.
 - Uses the same codes as WillowTree and [Pandora's Workshop](https://github.com/OngoGablogian/OngoBL1Mods/tree/main/Pandora%27s%20Workshop), so you can share them between all three.
 - If a code has parts the game doesn't list for that item, you're asked before it's created. You're also warned if the game would delete the item the next time you load your save.
 

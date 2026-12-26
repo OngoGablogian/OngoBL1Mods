@@ -29,6 +29,7 @@ from .editor import discard_preview, open_editor
 from .inventory import create_item, has_backpack_room, is_authority, spawn_preview
 from .parts import (
     is_artifact_definition,
+    is_backpack_sdu,
     is_supported,
     is_supported_gear,
     match_artifact_balance,
@@ -39,6 +40,8 @@ from .ticks import SETTLE_TICKS, run_later
 
 __version__: str
 __version_info__: tuple[int, ...]
+
+SUPPORTED_ITEMS = "weapons, shields, grenade mods, class mods, artifacts and Backpack SDUs"
 
 # EBackButtonScreen
 CS_INVENTORY = 2
@@ -91,7 +94,12 @@ def start_editing(movie: UObject) -> None:
     if _opening or vendor_movie.is_open():
         return
     item = get_selected_item(movie)
-    if item is None or not check_can_edit():
+    if item is None:
+        return
+    if is_backpack_sdu(item):
+        dialog.show_message("Backpack SDUs can't be edited.")
+        return
+    if not check_can_edit():
         return
     pc = get_pc()
     if pc.Pawn is None or pc.Pawn != pc.GetInventoryPawn():
@@ -167,9 +175,7 @@ def paste_code(_movie: UObject) -> None:
         else:
             cls = def_data.ItemDefinition.InventoryClass
             if not is_supported_gear(cls, def_data.ItemDefinition):
-                raise CodeError(
-                    "Only weapons, shields, grenade mods, class mods and artifacts can be pasted.",
-                )
+                raise CodeError(f"Only {SUPPORTED_ITEMS} can be pasted.")
             if is_artifact_definition(def_data.ItemDefinition) and not survives_loading(
                 def_data,
                 weapon=False,
@@ -228,9 +234,7 @@ def get_selected_item(movie: UObject) -> UObject | None:
     if item is None:
         return None
     if not is_supported(item):
-        dialog.show_error(
-            "only weapons, shields, grenade mods, class mods and artifacts are supported.",
-        )
+        dialog.show_error(f"only {SUPPORTED_ITEMS} are supported.")
         return None
     return item
 

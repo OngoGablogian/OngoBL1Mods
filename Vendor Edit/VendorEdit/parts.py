@@ -93,6 +93,8 @@ ARTIFACT_PARTS = (
     ARTIFACT_LEVEL,
     ITEM_PARTS[3],
 )
+# The base game's and every DLC's backpack SDUs are all this same item
+BACKPACK_SDU = "gd_StorageDeckUpgrade.INV_InventorySpace.INV_InventorySpace"
 ARTIFACT_PACKAGE = "gd_ElementalUpgrade"
 # Which character can use an artifact is part of its base definition, there's one for each of them
 CHARACTER = Slot("Character", "ItemDefinition")
@@ -122,14 +124,27 @@ def is_artifact(inv: UObject) -> bool:
     return not is_weapon(inv) and is_artifact_definition(inv.DefinitionData.ItemDefinition)
 
 
+def is_backpack_sdu_definition(item_def: UObject | None) -> bool:
+    return path_of(item_def).lower() == BACKPACK_SDU.lower()
+
+
+def is_backpack_sdu(inv: UObject) -> bool:
+    """Backpack SDUs don't have any parts to edit, we only support their codes."""
+    return not is_weapon(inv) and is_backpack_sdu_definition(inv.DefinitionData.ItemDefinition)
+
+
 def is_supported_gear(cls: UClass | None, item_def: UObject) -> bool:
-    """Shields, grenade mods, class mods and artifacts can be edited. Other consumables can't."""
+    """
+    Checks if we support an item which isn't a weapon.
+
+    That's shields, grenade mods, class mods, artifacts and backpack SDUs, but no other consumables.
+    """
     if cls is None:
         return False
     if cls._inherits(unrealsdk.find_class("WillowEquipAbleItem")):
         return True
-    return cls._inherits(unrealsdk.find_class("WillowUsableItem")) and is_artifact_definition(
-        item_def,
+    return cls._inherits(unrealsdk.find_class("WillowUsableItem")) and (
+        is_artifact_definition(item_def) or is_backpack_sdu_definition(item_def)
     )
 
 
@@ -600,6 +615,9 @@ def get_slots(inv: UObject) -> list[Slot]:
 
 def unlisted_parts(inv: UObject) -> list[str]:
     """Gets a description of each part which isn't in the game's lists for this item."""
+    if is_backpack_sdu(inv):
+        # These never have any parts
+        return []
     manufacturer = inv.DefinitionData.ManufacturerDefinition
     out: list[str] = []
     for slot in part_slots(inv):

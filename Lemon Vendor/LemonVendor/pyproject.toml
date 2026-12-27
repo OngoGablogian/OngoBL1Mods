@@ -1,0 +1,14 @@
+[project]
+name = "LemonVendor"
+version = "1.0.0"
+authors = [{ name = "Ongo" }, { name = "apple1417" }]
+description = """A vending machine menu with every weapon, shield, grenade mod and class mod listed on lootlemon.com, all for free.
+
+https://github.com/OngoGablogian/OngoBL1Mods"""
+
+[tool.sdkmod]
+name = "Lemon Vendor"
+license = { name = "GPL3", url = "https://choosealicense.com/licenses/gpl-3.0/" }
+supported_games = ["BL1E"]
+download = "https://github.com/OngoGablogian/OngoBL1Mods/raw/refs/heads/main/Lemon%20Vendor/LemonVendor.sdkmod"
+version = "1.0.0"

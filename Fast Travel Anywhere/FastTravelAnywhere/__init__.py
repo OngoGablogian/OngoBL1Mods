@@ -1,8 +1,1020 @@
 # Fast Travel Anywhere
-# Standalone extraction of the "Open Fast Travel Menu/Respec" keybind from
+# The "Open Fast Travel Menu/Respec" keybind is a standalone extraction from
 # Bonk Utilities by Pyrex (https://github.com/PyrexBLJ/BL1-SDK-Mods), GPL-3.0.
-from mods_base import EInputEvent, build_mod, get_pc, keybind
+#
+# DLC fast travel: the New-U stations inside DLC areas are respawn-only, so the
+# game's fast travel menu only offers each DLC's hub. This mod adds one station
+# per DLC area to the menu.
+#
+# This mod never writes to your save. It decides which areas to offer only from
+# data the game has already loaded from your save: your visited stations and
+# your mission progress. The extra stations exist only in game memory, and they
+# are taken out of the station list (and the last-visited station is put back to
+# a normal one) whenever the game saves, then put back afterwards.
+import time
+from pathlib import Path
+from typing import Any
 
+import unrealsdk
+from mods_base import SETTINGS_DIR, BoolOption, EInputEvent, build_mod, get_pc, hook, keybind
+from unrealsdk.hooks import Block, Type, add_hook, remove_hook
+from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
+
+PREFIX = "FTA_"
+DEBUG_FILE = Path(SETTINGS_DIR) / "FastTravelAnywhere_Debug.txt"
+
+# Mission status values that mean a mission's objectives are done (BL1 EMissionStatus):
+# 2 = required objectives complete, 3 = ready to turn in, 4 = complete.
+DONE = (2, 3, 4)
+
+K_MAIN = "dlc3_MainMissions.MainMissions.M_dlc3_"
+K_SIDE = "dlc3_SideMissions.SideMissions.M_dlc3_"
+K_CIRCLE = "dlc3_CircleMissions.MainMissions.M_dlc3_"
+
+
+def _knoxx(main: tuple[str, ...] = (), side: tuple[str, ...] = (), circle: tuple[str, ...] = ()) -> set[str]:
+    return {K_MAIN + m for m in main} | {K_SIDE + m for m in side} | {K_CIRCLE + m for m in circle}
+
+
+# An area counts as reached when a mission that takes place there, or in an area
+# you can only get to through it, has its objectives done.
+_LOCKDOWN = _knoxx(main=("PrisonMrShank",), side=("ClaptrapRescue",))
+_SUNKEN = _knoxx(main=("PrisonInfiltrate",), side=("DryWell", "Power", "Motorhead")) | _LOCKDOWN
+_RIDGEWAY = _knoxx(main=("Roadblocks2",)) | _SUNKEN
+_ARMORY = _knoxx(main=("DestroyDepot", "GetLoot"), side=("GetLoot02", "GetLoot03"))
+_ROADS_END = _knoxx(side=("Gondola", "Treasure")) | _ARMORY
+_MOXXI = _knoxx(main=("MeetMoxxi",))
+_FATHOMS = _knoxx(main=("ActivateBridge",), side=("Graffiti", "LoopDeLoop")) | _MOXXI | _ROADS_END
+_TOLLWAY = _knoxx(main=("Roadblocks1",)) | _FATHOMS
+_CIRCLE = _knoxx(circle=("CircleMeet", "Circle_Wave1", "Circle_Wave2", "Circle_Wave3", "Circle_Wave4", "Circle_Wave5"))
+_LAIR = _knoxx(side=("UberBoss",))
+
+_HYPERION = {
+    "DLC4_Hyperion_Dump_Missions.MainMissions.M_dlc4_AreyoufromtheseParts",
+    "DLC4_Hyperion_Dump_Missions.SideMissions.M_dlc4_Burn_Rubber",
+} | {f"DLC4_Hyperion_Dump_Missions.SideMissions.M_dlc4_TannisParts{n}" for n in range(2, 6)}
+_SANDERS = {
+    "DLC4_Sanders_Gorge_Missions.MainMissions.M_dlc4_OTCT_Phase_One",
+    "DLC4_Sanders_Gorge_Missions.MainMissions.M_dlc4_Finger_Lickin_Bad",
+    "DLC4_Sanders_Gorge_Missions.MainMissions.M_dlc4_Eleven_Rakks_Spices",
+}
+_FAULTS = {
+    "DLC4_D_Faults_Missions.MainMissions.M_DLC4_OTCT_Phase2",
+    "DLC4_D_Faults_Missions.SideMissions.M_DLC4_DFault",
+    "DLC4_D_Faults_Missions.SideMissions.M_DLC4_TakingStock",
+}
+_CANYON = {
+    "DLC4_SS_Canyon_Missions.MainMissions.M_DLC4_TripWIRED",
+    "DLC4_SS_Canyon_Missions.SideMissions.M_side_dlc4_OldSpicy",
+}
+_WAYWARD = {"DLC4_Wayward_Pass_Missions.MainMissions.M_dlc4_OTCT_Reboot"}
+
+PERSISTENT = "TheWorld:PersistentLevel.EmergencyTeleportOutpost_"
+
+# One station per Knoxx / Claptrap area, the New-U station nearest the area's main
+# entrance. These areas' New-U stations have no names, so the game never saves them.
+# (dlc, station name, menu name, station path, location, postcard, missions)
+AREAS: list[tuple[str, str, str, str, tuple[float, float, float], str, set[str]]] = [
+    ("dlc3", "FTA_Ridgeway", "The Ridgeway", f"dlc3_NLanceStrip_p.{PERSISTENT}3", (-116889, 37069, 2023),
+     "dlc3_transition_postcards.Textures.ridgeway", _RIDGEWAY),
+    ("dlc3", "FTA_SunkenSea", "Sunken Sea", f"dlc3_lakebed_p.{PERSISTENT}0", (-104331, 16489, 2830),
+     "dlc3_transition_postcards.Textures.sunken_sea", _SUNKEN),
+    ("dlc3", "FTA_LockdownPalace", "Lockdown Palace", f"dlc3_prison_p.{PERSISTENT}1", (-1098, 423, 4),
+     "dlc3_transition_postcards.Textures.lockdown_palace", _LOCKDOWN),
+    ("dlc3", "FTA_CrimsonTollway", "The Crimson Tollway", f"dlc3_SLanceStrip_p.{PERSISTENT}0", (103836, 62669, 2642),
+     "dlc3_transition_postcards.Textures.crimson_tollway", _TOLLWAY),
+    ("dlc3", "FTA_DeepFathoms", "Deep Fathoms", f"dlc3_southlake_p.{PERSISTENT}6", (77634, 14548, 4264),
+     "dlc3_transition_postcards.Textures.deep_fathoms", _FATHOMS),
+    ("dlc3", "FTA_MoxxisRedLight", "Moxxi's Red Light", f"dlc3_MoxxiePlace_p.{PERSISTENT}1", (-1911, -2911, 4661),
+     "dlc3_transition_postcards.Textures.moxxis_red_light", _MOXXI),
+    ("dlc3", "FTA_RoadsEnd", "Road's End", f"dlc3_gondola_p.{PERSISTENT}16", (-4561, -41028, 2988),
+     "dlc3_transition_postcards.Textures.Gondola", _ROADS_END),
+    ("dlc3", "FTA_CrimsonArmory", "Crimson Armory", f"dlc3_lancedepot_p.{PERSISTENT}0", (33561, 5738, -960),
+     "dlc3_transition_postcards.Textures.crimson_armory", _ARMORY),
+    ("dlc3", "FTA_CircleOfDuty", "Circle of Duty", f"dlc3_circle_p.{PERSISTENT}1", (637, -5637, -128),
+     "dlc3_transition_postcards.Textures.circle_honor", _CIRCLE),
+    ("dlc3", "FTA_CrawmeraxsLair", "Crawmerax's Lair", f"dlc3_uberboss_p.{PERSISTENT}0", (-15019, 1785, -10983),
+     "dlc3_transition_postcards.Textures.uberboss_lair", _LAIR),
+    ("dlc4", "FTA_HyperionDump", "Hyperion Dump", f"DLC4_Hyperion_Dump_p.{PERSISTENT}0", (24121, 13468, 1875),
+     "dlc4_transition_postcards.Textures.hyperionDump", _HYPERION),
+    ("dlc4", "FTA_SandersGorge", "Sanders Gorge", f"DLC4_Sanders_Gorge_p.{PERSISTENT}2", (-109, 2497, -17334),
+     "dlc4_transition_postcards.Textures.SandersGorge", _SANDERS),
+    ("dlc4", "FTA_DividingFaults", "Dividing Faults", f"DLC4_Dividing_Faults_p.{PERSISTENT}0", (1325, 61914, -262),
+     "dlc4_transition_postcards.Textures.DividingFaults", _FAULTS),
+    ("dlc4", "FTA_SSCanyon", "Scorched Snake Canyon", f"DLC4_SS_Canyon_p.{PERSISTENT}2", (21817, 25598, 466),
+     "dlc4_transition_postcards.Textures.scorchedSnakeCanyon", _CANYON),
+    ("dlc4", "FTA_WaywardPass", "Wayward Pass", f"DLC4_Wayward_Pass_p.{PERSISTENT}2", (-227, -10094, 538),
+     "dlc4_transition_postcards.Textures.WaywardPass", _WAYWARD),
+    ("dlc4", "FTA_AridBadlands", "Arid Badlands (Claptrap)", f"DLC4_Arid_Badlands_p.{PERSISTENT}11", (-4720, 48283, -29),
+     "ui_transition_postcards.prop_postcard_arid_d", _WAYWARD),
+]
+
+# Areas left out of the menu: travelling to Arid Badlands (Claptrap) from another map
+# leaves a black screen.
+HIDDEN_AREAS: set[str] = set()
+
+# Dr. Ned's area stations already have names and are saved by the game itself, but
+# the menu hides them as respawn-only. The first one per area in the game's own
+# list is shown. (map -> menu name, postcard)
+NED_AREAS: dict[str, tuple[str, str]] = {
+    "dlc1_zombiehaven_p": ("Dead Haven", "dlc1_transition_postcards.Textures.dead_haven"),
+    "dlc1_swamp_ned_p": ("Hallow's End", "dlc1_transition_postcards.Textures.hallows_end"),
+    "dlc1_mill_p": ("The Lumber Yard", "dlc1_transition_postcards.Textures.lumber_yard"),
+    "dlc1_mill_boss_p": ("The Mill", "dlc1_transition_postcards.Textures.the_mill"),
+    "dlc1_monsterhouse_p": ("Generally Hospital", "dlc1_transition_postcards.Textures.generally_hospital"),
+}
+
+# Each DLC's hub station: an area only appears once its hub is unlocked, and it
+# is the last-visited station the save gets if you save after using our stations.
+DLC_HUBS: dict[str, str] = {"dlc3": "TBoneJunc", "dlc4": "TartarusStation"}
+POSTCARD_PACKAGES = ("dlc1_transition_postcards", "dlc3_transition_postcards",
+                     "dlc4_transition_postcards", "ui_transition_postcards")
+
+def _on_dlc_toggle(_: BoolOption, new_value: bool) -> None:
+    if new_value:
+        _refresh(get_pc())
+    else:
+        _revert()
+
+
+DLCFastTravel = BoolOption(
+    "DLC Fast Travel",
+    True,
+    "On",
+    "Off",
+    description=(
+        "Adds the DLC areas to the fast travel menu, one station per area. An area "
+        "appears once your save shows you've been there. Nothing is written to your save."
+    ),
+    on_change_while_enabled=_on_dlc_toggle,
+)
+DebugLog = BoolOption(
+    "Debug Log",
+    False,
+    "On",
+    "Off",
+    description="Writes FastTravelAnywhere_Debug.txt in sdk_mods/settings, for troubleshooting.",
+    # Not shown on the settings page. To turn it on for a bug report, set "Debug Log" to
+    # true in sdk_mods/settings/FastTravelAnywhere.json while the game is closed.
+    is_hidden=True,
+)
+
+
+# ---------------------------------------------------------------- helpers
+
+def _log(msg: str) -> None:
+    if not DebugLog.value:
+        return
+    try:
+        with DEBUG_FILE.open("a", encoding="utf-8") as f:
+            f.write(msg + "\n")
+    except Exception:
+        pass
+
+
+def _names(pc: UObject) -> list[str]:
+    return [str(n) for n in pc.ActivatedTeleportersList]
+
+
+def _master_lookup() -> UObject | None:
+    try:
+        for globs in unrealsdk.find_all("WillowGlobals", exact=False):
+            if "Default__" in str(globs):
+                continue
+            master = globs.MasterRegistrationStationList
+            if master is not None:
+                return master
+    except Exception as ex:
+        _log(f"Couldn't find the master station list: {ex}")
+    return None
+
+
+def _dlc_list(dlc: str) -> UObject | None:
+    try:
+        return unrealsdk.find_object("EmergencyTeleportOutpostLookup", f"{dlc}_registrationstationlist.RegList")
+    except Exception:
+        return None
+
+
+def _map_of(path: str) -> str:
+    return path.split(".", 1)[0].lower()
+
+
+# ---------------------------------------------------------------- postcards
+
+_postcards_loaded = False
+
+
+def _load_postcards() -> None:
+    """Load the postcard packages once. Only called outside of loading screens."""
+    global _postcards_loaded
+    if _postcards_loaded:
+        return
+    _postcards_loaded = True
+    for package in POSTCARD_PACKAGES:
+        try:
+            unrealsdk.load_package(package)
+        except Exception as ex:
+            _log(f"Couldn't load {package}: {ex}")
+
+
+def _postcard(path: str) -> UObject | None:
+    try:
+        return unrealsdk.find_object("Texture2D", path)
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- which areas are reached
+
+def _done_missions(pc: UObject) -> set[str]:
+    """Missions whose objectives are done, in any playthrough. Read-only."""
+    done: set[str] = set()
+    try:
+        for playthrough in pc.MissionPlaythroughData:
+            for entry in playthrough.MissionList:
+                try:
+                    if int(entry.Status) in DONE and entry.MissionDef is not None:
+                        done.add(entry.MissionDef._path_name().lower())
+                except Exception:
+                    continue
+    except Exception as ex:
+        _log(f"Couldn't read mission progress: {ex}")
+    return done
+
+
+def _reached_areas(pc: UObject) -> list[tuple]:
+    """The Knoxx / Claptrap areas to offer, in menu order."""
+    visited = {n.lower() for n in _names(pc) if not n.startswith(PREFIX)}
+    done = _done_missions(pc)
+    reached = []
+    for area in AREAS:
+        dlc, _name, _display, _path, _loc, _card, missions = area
+        if DLC_HUBS[dlc].lower() not in visited or _name in HIDDEN_AREAS:
+            continue
+        if any(m.lower() in done for m in missions):
+            reached.append(area)
+    return reached
+
+
+# ---------------------------------------------------------------- station entries (game memory only)
+
+_ours: dict[str, UObject] = {}
+_flipped: list[UObject] = []
+
+
+def _station_entry(area: tuple) -> UObject | None:
+    """Create our station entry once per game session, inside the DLC's own station
+    list, so the game includes it whenever it rebuilds its master list."""
+    dlc, name, display, path, loc, card, _missions = area
+    if name in _ours:
+        return _ours[name]
+    reg = _dlc_list(dlc)
+    if reg is None:
+        _log(f"No station list for {dlc}")
+        return None
+    existing = [o for o in reg.OutpostLookupList if o is not None]
+    for obj in existing:
+        if str(obj.OutpostName) == name:
+            _ours[name] = obj
+            return obj
+    hub = next((o for o in existing if str(o.OutpostName).lower() == DLC_HUBS[dlc].lower()), None)
+    if hub is None:
+        _log(f"No hub entry in {dlc} station list")
+        return None
+    try:
+        obj = unrealsdk.construct_object("TeleportOutpostLookupObject", reg, name, 0, hub)
+        obj.OutpostName = name
+        obj.OutpostPathName = path
+        obj.OutpostDisplayName = display
+        obj.OutpostDescription = display
+        obj.bCheckpointOnly = False
+        obj.OutpostLocation = unrealsdk.make_struct("Vector", X=loc[0], Y=loc[1], Z=loc[2])
+        reg.OutpostLookupList.append(obj)
+        _ours[name] = obj
+        _log(f"Created station {name} -> {path}")
+    except Exception as ex:
+        _log(f"Couldn't create station {name}: {ex}")
+        return None
+    return obj
+
+
+def _prepare_lookups(pc: UObject | None) -> None:
+    """Station entries, names and postcards. These are game definitions in memory,
+    not save data."""
+    master = _master_lookup()
+    for area in AREAS:
+        obj = _station_entry(area)
+        if obj is None:
+            continue
+        if master is not None and obj not in master.OutpostLookupList:
+            master.OutpostLookupList.append(obj)
+        card = _postcard(area[5])
+        if card is not None and obj.OutpostDisplayImage != card:
+            obj.OutpostDisplayImage = card
+    if master is None:
+        return
+    _ned_postcards()
+    _prepare_ned(master, pc)
+
+
+_ned_original: dict[str, tuple[Any, Any, Any]] = {}
+
+
+def _ned_postcards() -> None:
+    """Postcards for every Dr. Ned area station, so the main menu shows one for a save
+    whose last location is in his areas. Game definitions in memory only."""
+    reg = _dlc_list("dlc1")
+    if reg is None:
+        return
+    for obj in reg.OutpostLookupList:
+        if obj is None:
+            continue
+        area = NED_AREAS.get(_map_of(str(obj.OutpostPathName)))
+        if area is None:
+            continue
+        key = str(obj.OutpostName)
+        if key not in _ned_original:
+            _ned_original[key] = (obj.OutpostDisplayName, obj.OutpostDescription, obj.OutpostDisplayImage)
+        card = _postcard(area[1])
+        if card is not None:
+            obj.OutpostDisplayImage = card
+
+
+def _prepare_ned(master: UObject, pc: UObject | None) -> None:
+    """Dr. Ned: show one station per area, preferring one you've visited, named after
+    its area."""
+    visited = {n.lower() for n in _names(pc)} if pc is not None else set()
+    by_map: dict[str, list[UObject]] = {}
+    for obj in master.OutpostLookupList:
+        if obj is None:
+            continue
+        map_name = _map_of(str(obj.OutpostPathName))
+        if map_name in NED_AREAS and obj not in by_map.setdefault(map_name, []):
+            by_map[map_name].append(obj)
+    wanted: list[UObject] = []
+    for map_name, objs in by_map.items():
+        pick = next((o for o in objs if str(o.OutpostName).lower() in visited), objs[0])
+        wanted.append(pick)
+        display, card_path = NED_AREAS[map_name]
+        key = str(pick.OutpostName)
+        if key not in _ned_original:
+            _ned_original[key] = (pick.OutpostDisplayName, pick.OutpostDescription, pick.OutpostDisplayImage)
+        if pick.bCheckpointOnly:
+            pick.bCheckpointOnly = False
+            _flipped.append(pick)
+            _log(f"Showing Dr. Ned station {key} as {display}")
+        pick.OutpostDisplayName = display
+        pick.OutpostDescription = display
+        card = _postcard(card_path)
+        if card is not None:
+            pick.OutpostDisplayImage = card
+    for obj in list(_flipped):
+        if obj not in wanted:
+            _unflip(obj)
+
+
+def _unflip(obj: UObject) -> None:
+    try:
+        obj.bCheckpointOnly = True
+        original = _ned_original.get(str(obj.OutpostName))
+        if original is not None:
+            obj.OutpostDisplayName, obj.OutpostDescription = original[0], original[1]
+    except Exception:
+        pass
+    if obj in _flipped:
+        _flipped.remove(obj)
+
+
+def _restore_ned_postcards() -> None:
+    reg = _dlc_list("dlc1")
+    if reg is None:
+        return
+    for obj in reg.OutpostLookupList:
+        original = _ned_original.get(str(obj.OutpostName)) if obj is not None else None
+        if original is not None:
+            try:
+                obj.OutpostDisplayImage = original[2]
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------- the station list (game memory only)
+
+_saving = 0
+_saved_last_visited: str | None = None
+_last_real_station: str | None = None
+
+
+def _strip(pc: UObject) -> None:
+    """Before a save: remove our stations from the list and never let one of them be
+    the last-visited station, so the save holds only what the game would save."""
+    global _saved_last_visited, _last_real_station
+    names = _names(pc)
+    kept = [n for n in names if not n.startswith(PREFIX)]
+    if kept != names:
+        pc.ActivatedTeleportersList = kept
+        _log(f"Save: removed {len(names) - len(kept)} added stations from the list")
+    last = str(pc.LastVisitedTeleporter)
+    if last.startswith(PREFIX):
+        _saved_last_visited = last
+        replacement = _real_station_for(last)
+        pc.LastVisitedTeleporter = replacement
+        _log(f"Save: last-visited station {last} -> {replacement}")
+    else:
+        _saved_last_visited = None
+        if last and last != "None":
+            _last_real_station = last
+
+
+def _real_station_for(name: str) -> str:
+    """The game's own station to use in place of one of ours: that area's DLC hub."""
+    area = next((a for a in AREAS if a[1] == name), None)
+    return DLC_HUBS[area[0]] if area else (_last_real_station or "None")
+
+
+def _restore(pc: UObject) -> None:
+    global _saved_last_visited
+    if _saved_last_visited is not None:
+        pc.LastVisitedTeleporter = _saved_last_visited
+        _saved_last_visited = None
+    _insert_names(pc)
+
+
+def _insert_names(pc: UObject) -> None:
+    """Put the reached areas into the station list (in memory), right after their DLC
+    hub, without moving any of the game's own entries."""
+    if _saving or not DLCFastTravel.value:
+        return
+    names = [n for n in _names(pc) if not n.startswith(PREFIX)]
+    lower = [n.lower() for n in names]
+    reached = _reached_areas(pc)
+    for dlc in ("dlc4", "dlc3"):
+        hub = DLC_HUBS[dlc].lower()
+        if hub not in lower:
+            continue
+        pos = lower.index(hub) + 1
+        ours = [a[1] for a in reached if a[0] == dlc]
+        names[pos:pos] = ours
+        lower[pos:pos] = [n.lower() for n in ours]
+    if names != _names(pc):
+        pc.ActivatedTeleportersList = names
+        _log(f"Menu stations: {', '.join(a[1] for a in reached) or 'none'}")
+
+
+def _refresh(pc: UObject | None) -> None:
+    if pc is None or not DLCFastTravel.value:
+        return
+    _prepare_lookups(pc)
+    _insert_names(pc)
+
+
+def _revert() -> None:
+    pc = get_pc()
+    if pc is not None:
+        try:
+            pc.ActivatedTeleportersList = [n for n in _names(pc) if not n.startswith(PREFIX)]
+            last = str(pc.LastVisitedTeleporter)
+            if last.startswith(PREFIX):
+                pc.LastVisitedTeleporter = _real_station_for(last)
+        except Exception as ex:
+            _log(f"Couldn't clean the station list: {ex}")
+    for obj in list(_flipped):
+        _unflip(obj)
+    _restore_ned_postcards()
+    for lookup in [_master_lookup()] + [_dlc_list(d) for d in DLC_HUBS]:
+        if lookup is None:
+            continue
+        try:
+            lookup.OutpostLookupList = [
+                o for o in lookup.OutpostLookupList if o is not None and not str(o.OutpostName).startswith(PREFIX)
+            ]
+        except Exception as ex:
+            _log(f"Couldn't remove added stations: {ex}")
+    _ours.clear()
+
+
+
+# ---------------------------------------------------------------- hooks
+
+def _save_pre(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    global _saving
+    _saving += 1
+    if _saving == 1:
+        _strip(obj)
+
+
+def _save_post(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    global _saving
+    _saving = max(0, _saving - 1)
+    if _saving == 0:
+        _restore(obj)
+
+
+# Every way the game saves passes through these, so our entries are out of the
+# list while the save is written.
+@hook("WillowGame.WillowPlayerController:SaveGame", Type.PRE)
+def _pre_SaveGame(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    _save_pre(obj, args, ret, func)
+
+
+@hook("WillowGame.WillowPlayerController:SaveGame", Type.POST)
+def _post_SaveGame(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    _save_post(obj, args, ret, func)
+
+
+@hook("WillowGame.WillowPlayerController:sg_save_game", Type.PRE)
+def _pre_sg_save_game(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    _save_pre(obj, args, ret, func)
+
+
+@hook("WillowGame.WillowPlayerController:sg_save_game", Type.POST)
+def _post_sg_save_game(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    _save_post(obj, args, ret, func)
+
+
+@hook("WillowGame.WillowPlayerController:SavePlayerProfileData", Type.PRE)
+def _pre_SavePlayerProfileData(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    _save_pre(obj, args, ret, func)
+
+
+@hook("WillowGame.WillowPlayerController:SavePlayerProfileData", Type.POST)
+def _post_SavePlayerProfileData(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    _save_post(obj, args, ret, func)
+
+
+@hook("WillowGame.WillowPlayerController:SaveVisitedTeleporterData", Type.PRE)
+def _pre_SaveVisitedTeleporterData(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    _save_pre(obj, args, ret, func)
+
+
+@hook("WillowGame.WillowPlayerController:SaveVisitedTeleporterData", Type.POST)
+def _post_SaveVisitedTeleporterData(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    _save_post(obj, args, ret, func)
+
+
+@hook("WillowGame.WillowPlayerController:ApplyVisitedTeleporterData", Type.PRE)
+def _before_apply(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    if DLCFastTravel.value:
+        _prepare_lookups(obj)
+
+
+@hook("WillowGame.WillowPlayerController:ApplyVisitedTeleporterData", Type.POST)
+def _after_apply(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    _refresh(obj)
+
+
+@hook("WillowGame.FastTravelGFxHelper:Init", Type.PRE)
+def _before_menu(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    _load_postcards()
+    _refresh(get_pc())
+
+
+# The menu builds its own list of entries (menu data, not save data) when the fast
+# travel screen opens, and leaves out stations the base game doesn't know. Add the
+# reached areas to that list, right after their DLC hub.
+
+_here_name: str | None = None
+
+
+def _nearest_entry(helper: UObject, pc: UObject) -> str | None:
+    """The menu entry whose station is in a loaded map and nearest to the player.
+    Read-only. Used when the menu was opened with the hotkey or at an unnamed station."""
+    try:
+        here = pc.Pawn.Location
+    except Exception:
+        return None
+    master = _master_lookup()
+    if master is None:
+        return None
+    paths: dict[str, str] = {}
+    for obj in master.OutpostLookupList:
+        if obj is not None:
+            paths.setdefault(str(obj.OutpostName), str(obj.OutpostPathName))
+    best, best_dist = None, None
+    locations = helper.Locations
+    for i in range(len(locations)):
+        name = str(locations[i].OutpostName)
+        path = paths.get(name)
+        if not path:
+            continue
+        try:
+            actor = unrealsdk.find_object("EmergencyTeleportOutpost", path)
+        except Exception:
+            continue
+        if actor is None:
+            continue
+        loc = actor.Location
+        dist = (loc.X - here.X) ** 2 + (loc.Y - here.Y) ** 2 + (loc.Z - here.Z) ** 2
+        if best_dist is None or dist < best_dist:
+            best, best_dist = name, dist
+    return best
+
+
+def _choose_here(helper: UObject, pc: UObject) -> None:
+    """Decide which entry gets the "you are here" arrow, before our entries move rows."""
+    global _here_name
+    _here_name = None
+    try:
+        index = helper.CurrentLocationIndex
+        locations = helper.Locations
+        if 0 <= index < len(locations):
+            _here_name = str(locations[index].OutpostName)
+    except Exception:
+        pass
+    _log(f"Game's own location: {_here_name}")
+
+
+def _set_here(name: str | None) -> None:
+    global _here_name
+    _here_name = name
+    _log(f"You are here: {name}")
+
+
+def _point_arrow(helper: UObject) -> None:
+    if _here_name is None:
+        return
+    locations = helper.Locations
+    for i in range(len(locations)):
+        if str(locations[i].OutpostName) == _here_name:
+            if helper.CurrentLocationIndex != i:
+                helper.CurrentLocationIndex = i
+            return
+
+
+def _add_menu_entries(helper: UObject) -> bool:
+    """Insert blank entries in place and fill in only those. The game's own entries
+    are never copied or moved by us, so their text stays intact."""
+    if not DLCFastTravel.value:
+        return False
+    pc = get_pc()
+    if pc is None:
+        return False
+    try:
+        locations = helper.Locations
+        if len(locations) == 0:
+            return False
+        present = {str(e.OutpostName) for e in locations}
+        struct_type = locations[0]._type
+    except Exception as ex:
+        _log(f"Couldn't read the menu list: {ex}")
+        return False
+    reached = [a for a in _reached_areas(pc) if a[1] not in present and a[1] not in HIDDEN_AREAS]
+    if not reached:
+        return False
+    for dlc in ("dlc3", "dlc4"):
+        ours = [a for a in reached if a[0] == dlc]
+        if not ours:
+            continue
+        pos = next((i for i in range(len(locations)) if str(locations[i].OutpostName) == DLC_HUBS[dlc]), None)
+        if pos is None:
+            continue
+        for offset, area in enumerate(ours, start=1):
+            _dlc, name, display, _path, _loc, card, _missions = area
+            locations.insert(pos + offset, WrappedStruct(struct_type))
+            entry = locations[pos + offset]
+            entry.DisplayName = display
+            entry.Description = display
+            entry.OutpostName = name
+            entry.Texture = _postcard(card)
+    _log(f"Menu list: {', '.join(str(locations[i].OutpostName) for i in range(len(locations)))}")
+    return True
+
+
+@hook("WillowGame.RegistrationStationGFxMovie:extEnterTeleportScreen", Type.POST)
+def _after_teleport_screen(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    pc = get_pc()
+    try:
+        for helper in unrealsdk.find_all("FastTravelGFxHelper", exact=False):
+            if "Default__" in str(helper):
+                continue
+            if pc is not None and len(helper.Locations):
+                _choose_here(helper, pc)
+            _add_menu_entries(helper)
+            if _here_name is None and pc is not None:
+                _set_here(_nearest_entry(helper, pc))
+            _point_arrow(helper)
+            try:
+                helper.SendLocationData()
+            except Exception as ex:
+                _log(f"Couldn't refresh the menu: {ex}")
+    except Exception as ex:
+        _log(f"Couldn't update the menu: {ex}")
+
+
+@hook("WillowGame.FastTravelGFxHelper:SendLocationData", Type.PRE)
+def _before_send(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    try:
+        _add_menu_entries(obj)
+        _point_arrow(obj)
+    except Exception as ex:
+        _log(f"Couldn't update the menu: {ex}")
+
+
+# Travelling to Arid Badlands (Claptrap) from another map loads the map but never moves
+# the player from the off-map holding area to the station. Asking for the same travel
+# again once the map is loaded works, so the mod does that automatically.
+RETRY_AREAS = {"FTA_AridBadlands"}
+# After arriving, move the player to where the map's own entrance puts them.
+ARRIVAL_POINTS = {"FTA_AridBadlands": "DLC4_Arid_Badlands_p.TheWorld:PersistentLevel.TeleporterDestination_2"}
+RELOCATE_DELAY = 1.0      # quiet time after the game's last teleport before moving
+RELOCATE_WINDOW = 5.0     # keep checking this long after a move in case the game moves the player back
+RELOCATE_MAX = 4
+RETRY_DELAY = 1.5
+RETRY_GIVE_UP = 60.0
+RETRY_MAX = 3
+STUCK_FALLBACK = 8.0      # retry even without the usual "map loaded" sign after this long stuck
+_watch: dict[str, Any] = {}
+
+
+@hook("WillowGame.WillowPlayerController:ServerTeleportPlayerToOutpost", Type.PRE)
+def _on_travel_request(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    """Runs when a station is picked in the menu, not during loading."""
+    try:
+        name = str(args.OutpostName)
+    except Exception:
+        return
+    if _watch.get("retrying"):
+        return
+    if name in RETRY_AREAS or name in ARRIVAL_POINTS:
+        _watch.clear()
+        _watch.update(name=name, resets=0, loaded_at=None, arrived_at=None, started=time.monotonic())
+        _start_watch()
+    else:
+        _stop_watch()
+
+
+@hook("WillowGame.WillowPlayerController:ResetMapChangeTeleportFlags", Type.POST)
+def _on_map_change_step(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    if _watch.get("name"):
+        _watch["resets"] = _watch.get("resets", 0) + 1
+        if _watch["resets"] >= 2 and _watch.get("loaded_at") is None:
+            _watch["loaded_at"] = time.monotonic()
+
+
+@hook("WillowGame.WillowPlayerController:TeleportPlayerToOutpost", Type.PRE)
+def _on_arrival(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    """The game is moving the player to the station. Nothing is read here."""
+    name = _watch.get("name")
+    if not name:
+        return
+    if name in ARRIVAL_POINTS:
+        _watch["arriving"] = True
+        _watch["finishes"] = 0
+        _watch["retrying"] = False
+    else:
+        _stop_watch()
+
+
+@hook("WillowGame.WillowPlayerController:SetMapChangeCinematicMode", Type.PRE)
+def _on_leaving_map(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    """A new map change has started after we arrived (another fast travel, or walking
+    through a zone exit). Stop watching so the arrival move can't follow the player
+    into the next map. Nothing is read here."""
+    if _watch.get("arrived_at") is not None:
+        _stop_watch()
+
+
+def _note_teleport() -> None:
+    if _watch.get("name"):
+        _watch["last_tp"] = time.monotonic()
+
+
+@hook("WillowGame.WillowPlayerController:TeleportPlayer", Type.POST)
+def _on_teleport_player(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    """The game moved the player. Only the time is noted; nothing is read."""
+    _note_teleport()
+
+
+@hook("WillowGame.WillowPlayerController:OnTeleport", Type.POST)
+def _on_teleport_event(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    _note_teleport()
+
+
+@hook("WillowGame.WillowPlayerController:FinishTransitionEntryVisibilityCheck", Type.PRE)
+def _before_visibility_done(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> Any:
+    """Just before the loading screen would end at the station, run the map's own arrival
+    teleport instead, the way the Wayward Pass entrance does. The game then keeps the
+    loading screen up through its own check, so there's no flicker at the station."""
+    name = _watch.get("name")
+    if not _watch.get("arriving") or name not in ARRIVAL_ACTION or _watch.get("finishes", 0) != 1:
+        return None
+    try:
+        act = _find_action(name)
+        if act is None:
+            return None
+        obj.OnTeleport(act)
+    except Exception as ex:
+        _log(f"[travel] early arrival teleport failed: {ex}")
+        return None
+    now = time.monotonic()
+    _watch.update(arriving=False, finishes=2, arrived_at=now, moved_at=now, moves=1, report_at=now + 2.0,
+                  face_pending=True)
+    _log(f"[travel] ran the map's arrival teleport behind the loading screen for {name}")
+    return Block
+
+
+@hook("WillowGame.WillowPlayerController:FinishTransitionEntryVisibilityCheck", Type.POST)
+def _on_visibility_done(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    """The game places the player at the station when its second visibility check ends.
+    Move them only after that, or the game puts them back. Nothing is read here."""
+    if _watch.get("arriving"):
+        _watch["finishes"] = _watch.get("finishes", 0) + 1
+        if _watch["finishes"] >= 2:
+            _watch["arriving"] = False
+            _watch["arrived_at"] = time.monotonic()
+
+
+TICK_FUNCS = ("Engine.PlayerController:PlayerTick", "WillowGame.WillowPlayerController:PlayerTick")
+
+
+def _start_watch() -> None:
+    for path in TICK_FUNCS:
+        try:
+            add_hook(path, Type.POST, "FTA_TravelWatch", _watch_tick)
+        except Exception:
+            pass
+
+
+def _stop_watch() -> None:
+    _watch.clear()
+    for path in TICK_FUNCS:
+        try:
+            remove_hook(path, Type.POST, "FTA_TravelWatch")
+        except Exception:
+            pass
+
+
+def _watch_tick(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    name = _watch.get("name")
+    if not name:
+        return
+    now = time.monotonic()
+    if now - _watch.get("started", now) > RETRY_GIVE_UP:
+        _log("[travel] gave up watching")
+        _stop_watch()
+        return
+    arrived_at = _watch.get("arrived_at")
+    if arrived_at is not None:
+        last_tp = _watch.get("last_tp") or 0.0
+        moved_at = _watch.get("moved_at")
+        report_at = _watch.get("report_at")
+        if report_at is not None and now >= report_at:
+            _watch["report_at"] = None
+            _report_trigger(name)
+        if _watch.get("face_pending") and now - max(last_tp, moved_at or 0.0) >= 0.5:
+            pc = get_pc()
+            try:
+                ready = pc is not None and not pc.bCinematicMode
+            except Exception:
+                ready = False
+            if ready:
+                _watch["face_pending"] = False
+                _face_arrival(name)
+        if moved_at is not None:
+            # Already moved once. The game sometimes finishes a second teleport afterwards
+            # and puts the player back on the station; move them again if so.
+            if now - moved_at > RELOCATE_WINDOW or _watch.get("moves", 0) >= RELOCATE_MAX:
+                _stop_watch()
+                return
+            if last_tp <= moved_at:
+                return
+        if now - max(arrived_at, last_tp) >= RELOCATE_DELAY:
+            _relocate(name)
+        return
+    if name not in RETRY_AREAS:
+        return
+    # Keep watching until the player actually reaches the station (the arrival hook takes
+    # over then). Retry whenever they've sat in the off-map holding area for a while, rather
+    # than checking once: how long the map takes to load varies.
+    pc = get_pc()
+    try:
+        stuck = pc is not None and pc.bCinematicMode and pc.Pawn is not None and pc.Pawn.Location.Z < -100000
+    except Exception:
+        stuck = False
+    if not stuck:
+        _watch["stuck_since"] = None
+        return
+    if _watch.get("stuck_since") is None:
+        _watch["stuck_since"] = now
+    stuck_for = now - _watch["stuck_since"]
+    loaded_at = _watch.get("loaded_at")
+    map_loaded = loaded_at is not None and now - loaded_at >= RETRY_DELAY
+    if not (map_loaded and stuck_for >= RETRY_DELAY) and stuck_for < STUCK_FALLBACK:
+        return
+    if _watch.get("retries", 0) >= RETRY_MAX:
+        _log(f"[travel] still stuck after {RETRY_MAX} retries, giving up")
+        _stop_watch()
+        return
+    _watch["retries"] = _watch.get("retries", 0) + 1
+    _log(f"[travel] stuck in the holding area, asking again for {name} (try {_watch['retries']})")
+    _watch["retrying"] = True
+    _watch["stuck_since"] = None
+    _watch["loaded_at"] = now  # the map is loaded by now; wait RETRY_DELAY before checking again
+    try:
+        pc.ServerTeleportPlayerToOutpost(OutpostName=name)
+    except Exception as ex:
+        _log(f"[travel] retry failed: {ex}")
+        _stop_watch()
+
+
+# Where the Wayward Pass exit puts the player, and the direction they walk from there
+# (down the road into the map), in Unreal rotation units (65536 = a full turn).
+ARRIVAL_SPOT = {"FTA_AridBadlands": (2221.0, 42678.0, 150.0)}
+ARRIVAL_YAW = {"FTA_AridBadlands": 32112}
+# The trigger the player lands in when coming from Wayward Pass. Touching it is what
+# arms the Claptrap boss fight, so the mod reports whether it fired.
+ARRIVAL_TRIGGER = {"FTA_AridBadlands": "DLC4_Arid_Badlands_p.TheWorld:PersistentLevel.Main_Sequence.MINAC_Fight.SeqEvent_Touch_0"}
+BOSS_START = {"FTA_AridBadlands": "DLC4_Arid_Badlands_p.TheWorld:PersistentLevel.Main_Sequence.MINAC_Fight.SeqEvent_Touch_35"}
+
+
+def _dist2d(a: Any, x: float, y: float) -> float:
+    return ((a.X - x) ** 2 + (a.Y - y) ** 2) ** 0.5
+
+
+# The map's own teleport action that the Wayward Pass entrance runs on arrival.
+ARRIVAL_ACTION = {"FTA_AridBadlands": ("DLC4_Arid_Badlands", "Main_Sequence", "SeqAct_Teleport_0")}
+
+
+def _near(pawn: Any, spots: list) -> bool:
+    here = pawn.Location
+    return any(_dist2d(here, x, y) < 300 for x, y, _ in spots)
+
+
+def _find_action(name: str) -> Any:
+    level, seq, obj_name = ARRIVAL_ACTION[name]
+    for act in unrealsdk.find_all("SeqAct_Teleport", exact=False):
+        try:
+            if act.Name == obj_name and act.Outer.Name == seq and act._path_name().startswith(level):
+                return act
+        except Exception:
+            continue
+    return None
+
+
+def _relocate(name: str) -> None:
+    """Backup for when the early arrival teleport didn't run: run the map's own arrival
+    teleport now that the player is standing in the map."""
+    pc = get_pc()
+    try:
+        pawn = pc.Pawn
+        if pawn is None or pc.bCinematicMode or pawn.Location.Z < -100000:
+            return  # not in the map yet; try again next tick
+        dest = unrealsdk.find_object("Actor", ARRIVAL_POINTS[name])
+        d = dest.Location
+        spots = [(d.X, d.Y, d.Z), ARRIVAL_SPOT.get(name, (d.X, d.Y, d.Z))]
+        if _watch.get("moves") and _near(pawn, spots):
+            _watch["moved_at"] = time.monotonic()  # still where we put them; nothing to do
+            return
+        act = _find_action(name)
+        if act is None:
+            _log("[travel] map's arrival teleport action not found")
+            _stop_watch()
+            return
+        pc.OnTeleport(act)
+        _log(f"[travel] ran the map's arrival teleport after arriving for {name}: moved={_near(pawn, spots)}")
+        now = time.monotonic()
+        _watch["moves"] = _watch.get("moves", 0) + 1
+        _watch.update(moved_at=now, report_at=now + 2.0, face_pending=True)
+    except Exception as ex:
+        _log(f"[travel] couldn't move to the arrival point: {ex}")
+        _stop_watch()
+
+
+def _face_arrival(name: str) -> None:
+    """Point the player down the road into the map, the way you'd be walking after the
+    Wayward Pass exit."""
+    yaw = ARRIVAL_YAW.get(name)
+    pc = get_pc()
+    if yaw is None or pc is None:
+        return
+    rot = unrealsdk.make_struct("Rotator", Pitch=0, Yaw=yaw, Roll=0)
+    try:
+        pc.ClientSetRotation(rot)
+    except Exception:
+        try:
+            pc.SetRotation(rot)
+        except Exception as ex:
+            _log(f"[travel] couldn't set the facing: {ex}")
+            return
+    _log(f"[travel] facing set for {name}")
+
+
+def _report_trigger(name: str) -> None:
+    """Debug log only: say whether the arrival trigger fired and the boss start is armed. Read only."""
+    if not DebugLog.value:
+        return
+    for label, table in (("arrival trigger fired", ARRIVAL_TRIGGER), ("boss start enabled", BOSS_START)):
+        if name not in table:
+            continue
+        try:
+            ev = unrealsdk.find_object("SequenceEvent", table[name])
+            _log(f"[travel] {label}: TriggerCount={ev.TriggerCount} bEnabled={ev.bEnabled}")
+        except Exception as ex:
+            _log(f"[travel] {label}: <{ex}>")
+
+
+# ---------------------------------------------------------------- keybind
 
 @keybind(
     identifier="Open Fast Travel Menu/Respec",
@@ -17,4 +1029,16 @@ def doFastTravel() -> None:
     pc.PlayGfxMovieDefinition("ui_registration_station.Definitions.registration_station_def")
 
 
-build_mod()
+def _enable() -> None:
+    _log("=== Fast Travel Anywhere enabled ===")
+    if DLCFastTravel.value:
+        _load_postcards()
+        try:
+            unrealsdk.load_package("dlc1_registrationstationlist")
+        except Exception as ex:
+            _log(f"Couldn't load dlc1_registrationstationlist: {ex}")
+        _ned_postcards()
+    _refresh(get_pc())
+
+
+build_mod(options=[DLCFastTravel, DebugLog], on_enable=_enable, on_disable=_revert)

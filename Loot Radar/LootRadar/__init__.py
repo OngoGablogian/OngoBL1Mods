@@ -4,8 +4,16 @@ from pathlib import Path
 
 import unrealsdk  # type: ignore
 from unrealsdk import logging  # type: ignore
+from unrealsdk import hooks as sdk_hooks  # type: ignore
 from unrealsdk.hooks import Block, Type  # type: ignore
 from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct  # type: ignore
+
+# A weak pointer lets go by itself when the game frees what it points at, so it is
+# safe to keep between frames. Without one, everything is searched for each time.
+try:
+    from unrealsdk.unreal import WeakPointer  # type: ignore
+except ImportError:
+    WeakPointer = None
 
 from mods_base import SETTINGS_DIR, Game, build_mod, get_pc, hook
 from mods_base.options import BoolOption, SliderOption, SpinnerOption
@@ -128,14 +136,15 @@ colours: dict[str, object] = {}
 carried: dict[str, float] = {}
 
 
-def can_take(pickup: UObject, pawn: UObject) -> bool:
+def can_take(pickup: UObject, pawn: UObject, kind: str | None = None) -> bool:
     """Whether you could actually pick this up, so full ammo drops out.
 
     Only ammo and money can be full up. Guns and gear always count as takeable,
     even ones asking for a higher level than you have, since those still go in
     your bag to use later. Quest items always count too, so they are never hidden.
+    Pass the pickup's kind when it is already known, to save working it out again.
     """
-    if kind_of(pickup) in ("gear", "mission"):
+    if (kind or kind_of(pickup)) in ("gear", "mission"):
         return True
     try:
         return pickup.Inventory.CanBeUsedBy(pawn) is True
@@ -448,6 +457,7 @@ def forget(pickup: UObject) -> None:
     name = str(pickup)
     hidden.discard(name)
     kinds.pop(name, None)
+    known_pickups.pop(name, None)
 
 
 def alive(pickup: UObject) -> bool:
@@ -486,6 +496,7 @@ def restore_all() -> None:
 
 
 def on_disable() -> None:
+    unhook_shrink()
     restore_all()
 
 
@@ -513,6 +524,10 @@ def on_spawn_particles(
     __ret: any,
     __func: BoundFunction,
 ) -> type[Block] | None:
+    # A new pickup is kept track of from the moment it appears, so it is looked at
+    # on the next check rather than waiting for the next full search.
+    remember(obj)
+
     if HideFull.value is False and BetterOnly.value is False:
         return None
 
@@ -537,10 +552,89 @@ def on_spawn_particles(
     return Block
 
 
-# The chests in the area, looked up once per sweep.
-CHESTS_EVERY = 1
-chest_list: list[tuple[UObject, str]] = []
-chest_frames = CHESTS_EVERY
+# Pickups on their way out of the world. Some mods sell or remove a pickup by shrinking
+# it away rather than through the game's own pickup, and one inside a chest can
+# linger a while afterwards. Kept as weak pointers so a reused name is not mistaken
+# for the one that left.
+leaving: dict[str, object] = {}
+
+
+def is_leaving(name: str) -> bool:
+    pointer = leaving.get(name)
+    if pointer is None:
+        return False
+    if WeakPointer is not None and pointer() is None:
+        del leaving[name]
+        return False
+    return True
+
+
+def on_shrink(obj: UObject, __args=None, __ret=None, __func=None) -> None:
+    """A pickup shrinking away is gone as far as the marks are concerned.
+
+    The game calls this over and over while the pickup shrinks, and a sold one can
+    sit there shrunk to nothing for as long as the area stays loaded, so it is only
+    noted the first time.
+    """
+    try:
+        name = str(obj)
+        if name in leaving:
+            return None
+        leaving[name] = WeakPointer(obj) if WeakPointer is not None else True
+        hidden.discard(name)
+        kinds.pop(name, None)
+    except Exception:
+        pass
+    return None
+
+
+# The shrink hook is added by hand, from the function on the first pickup the mod
+# looks at, so it lands wherever the game declares it. It is taken off again when
+# the mod is turned off.
+SHRINK_HOOK_ID = "LootRadar_ShrinkPickup"
+shrink_hooked: str | None = None
+
+
+def hook_shrink(pickup: UObject) -> None:
+    global shrink_hooked
+    if shrink_hooked is not None:
+        return
+    try:
+        path = pickup.ShrinkPickupBeforeDestruction.func._path_name()
+        # A copy left over from before the mod was reloaded is replaced.
+        sdk_hooks.remove_hook(path, Type.PRE, SHRINK_HOOK_ID)
+        sdk_hooks.add_hook(path, Type.PRE, SHRINK_HOOK_ID, on_shrink)
+        shrink_hooked = path
+    except Exception:
+        shrink_hooked = ""
+
+
+def unhook_shrink() -> None:
+    global shrink_hooked
+    if shrink_hooked:
+        try:
+            sdk_hooks.remove_hook(shrink_hooked, Type.PRE, SHRINK_HOOK_ID)
+        except Exception:
+            pass
+    shrink_hooked = None
+
+
+# Searching everything the game has loaded takes it 7 to 20 ms, long enough to be
+# felt as a stutter, so it is done rarely. In between, what was found is kept as weak
+# pointers, and new pickups come from the HUD's own list and the game spawning them.
+# The pickup search is only a backup for anything those miss. Chests are searched
+# more often, as more of them load in while you walk around an area.
+PICKUP_SEARCH_SECONDS = 30.0
+CHEST_SEARCH_SECONDS = 10.0
+# The two searches are kept at least this far apart, never in the same check.
+SEARCH_APART = 2.0
+pickups_due = 0.0
+chests_due = 0.0
+known_pickups: dict[str, object] = {}
+chest_list: list[tuple[object, str]] = []
+
+# Which classes are pickups, worked out once per class.
+pickup_classes: dict[str, bool] = {}
 
 # The marks being built up as the pickups are looked at.
 waiting_marks: list = []
@@ -556,7 +650,7 @@ last_area = ""
 
 def find_chests() -> list[tuple[tuple[float, float, float], str]]:
     """Chests in the area that nobody has opened yet."""
-    global chest_list, chest_frames
+    global chest_list, chests_due
 
     found: list[tuple[tuple[float, float, float], str]] = []
 
@@ -565,11 +659,16 @@ def find_chests() -> list[tuple[tuple[float, float, float], str]]:
         and ShowWhiteChests.value is False
         and ShowKnoxxChests.value is False
     ):
+        # Searched for straight away once any of them is turned back on.
+        chest_list = []
+        chests_due = 0.0
         return found
 
-    chest_frames += 1
-    if chest_frames >= CHESTS_EVERY:
-        chest_frames = 0
+    now = time.monotonic()
+    if WeakPointer is None or now >= chests_due:
+        chests_due = now + CHEST_SEARCH_SECONDS
+        if abs(chests_due - pickups_due) < SEARCH_APART:
+            chests_due = pickups_due + SEARCH_APART
         chest_list = []
         for thing in unrealsdk.find_all("WillowInteractiveObject"):
             try:
@@ -578,21 +677,27 @@ def find_chests() -> list[tuple[tuple[float, float, float], str]]:
                 continue
 
             if RED_CHEST in definition:
-                chest_list.append((thing, "chest"))
+                kind = "chest"
             elif WHITE_CHEST in definition:
-                chest_list.append((thing, "white"))
+                kind = "white"
             elif KNOXX_CHEST in definition:
-                chest_list.append((thing, "knoxx"))
+                kind = "knoxx"
+            else:
+                continue
+            chest_list.append((thing if WeakPointer is None else WeakPointer(thing), kind))
 
-    for thing, kind in chest_list:
+    for pointer, kind in chest_list:
         if kind == "chest" and ShowRedChests.value is False:
             continue
         if kind == "white" and ShowWhiteChests.value is False:
             continue
         if kind == "knoxx" and ShowKnoxxChests.value is False:
             continue
+        thing = pointer if WeakPointer is None else pointer()
+        if thing is None:
+            continue
         try:
-            if thing.bCanBeUsed is not True:
+            if thing.bDeleteMe is True or thing.bCanBeUsed is not True:
                 continue
             spot = thing.Location
             found.append(((float(spot.X), float(spot.Y), float(spot.Z)), kind))
@@ -637,12 +742,89 @@ def all_pickups() -> list:
     return pickups
 
 
+def remember(pickup: UObject) -> None:
+    """Keeps track of a pickup until the next full search, without holding on to it."""
+    if WeakPointer is None:
+        return
+    try:
+        name = str(pickup)
+        if name not in known_pickups:
+            known_pickups[name] = WeakPointer(pickup)
+    except Exception:
+        pass
+
+
+def is_pickup(thing: UObject) -> bool:
+    """Whether something the HUD draws is a pickup, mission items included."""
+    try:
+        cls = thing.Class
+        name = str(cls.Name)
+    except Exception:
+        return False
+
+    answer = pickup_classes.get(name)
+    if answer is None:
+        answer = False
+        try:
+            while cls is not None:
+                if str(cls.Name) == "WillowPickup":
+                    answer = True
+                    break
+                cls = cls.SuperField
+        except Exception:
+            answer = name.endswith("Pickup")
+        pickup_classes[name] = answer
+    return answer
+
+
+def gather_pickups(on_screen) -> list:
+    """The pickups to look at this check.
+
+    Every so often that is a full search. In between, it is the pickups found last
+    time that still exist, plus any new ones the HUD is drawing.
+    """
+    global pickups_due
+
+    now = time.monotonic()
+    if WeakPointer is None or now >= pickups_due or on_screen is None:
+        pickups_due = now + PICKUP_SEARCH_SECONDS
+        if abs(pickups_due - chests_due) < SEARCH_APART:
+            pickups_due = chests_due + SEARCH_APART
+        found = all_pickups()
+        known_pickups.clear()
+        for pickup in found:
+            remember(pickup)
+        return found
+
+    batch = []
+    for name, pointer in list(known_pickups.items()):
+        pickup = pointer()
+        if pickup is None:
+            del known_pickups[name]
+        else:
+            batch.append(pickup)
+
+    already = set(batch)
+    for thing in on_screen:
+        if thing is None or thing in already or not is_pickup(thing):
+            continue
+        try:
+            name = str(thing)
+        except Exception:
+            continue
+        if name not in known_pickups:
+            known_pickups[name] = WeakPointer(thing)
+            batch.append(thing)
+    return batch
+
+
 def sweep() -> None:
     """Everything lying around in the area that is worth walking over to.
 
     The same pass also keeps ammo you cannot carry from lighting up.
     """
-    global marks, last_area, settle_until, chest_list, chest_frames, scanned_at
+    global marks, last_area, settle_until, chest_list, scanned_at
+    global pickups_due, chests_due
 
     pc = get_pc()
     if pc is None or pc.Pawn is None:
@@ -660,7 +842,11 @@ def sweep() -> None:
         last_area = here
         settle_until = time.monotonic() + SETTLE_SECONDS
         chest_list = []
-        chest_frames = 0
+        known_pickups.clear()
+        leaving.clear()
+        # Pickups are searched for as soon as the area settles, chests a second later.
+        pickups_due = 0.0
+        chests_due = settle_until + 1.0
         kinds.clear()
         hidden.clear()
         marks = []
@@ -699,14 +885,20 @@ def sweep() -> None:
     # takes the game down, since the game frees it the moment somebody takes it.
     global waiting_marks
     waiting_marks = found
-    step_through(pawn, hud, on_screen, hiding, all_pickups())
+    step_through(pawn, hud, on_screen, hiding, gather_pickups(on_screen))
     marks = waiting_marks
 
 
 def step_through(pawn, hud, on_screen, hiding, batch: list) -> None:
     """Looks at a few pickups, hiding what you cannot carry and marking the rest."""
+    seen: set[str] = set()
     for pickup in batch:
         name = str(pickup)
+        seen.add(name)
+        if shrink_hooked is None:
+            hook_shrink(pickup)
+        if is_leaving(name):
+            continue
         try:
             if pickup.bDeleteMe is True or pickup.bPendingDelete is True:
                 hidden.discard(name)
@@ -714,17 +906,16 @@ def step_through(pawn, hud, on_screen, hiding, batch: list) -> None:
             if pickup.Inventory is None:
                 continue
 
-            takeable = can_take(pickup, pawn)
+            kind = kinds.get(name)
+            if kind is None:
+                kind = kinds[name] = kind_of(pickup)
+
+            takeable = can_take(pickup, pawn, kind)
             # Guns and gear stay on screen whatever level they ask for, since you
             # can still carry them and use them later.
             carryable = takeable
         except Exception:
             continue
-
-        kind = kinds.get(name)
-        if kind is None:
-            kind = kind_of(pickup)
-            kinds[name] = kind
 
         # A quest item the game is keeping out of sight is left entirely alone: not
         # marked, and not forced back on screen.
@@ -771,6 +962,40 @@ def step_through(pawn, hud, on_screen, hiding, batch: list) -> None:
                 )
             except Exception:
                 continue
+
+    # The game reuses the names of pickups that are gone, so what a gone one was must
+    # not decide what a new one with the same name is.
+    for name in kinds.keys() - seen:
+        del kinds[name]
+
+
+# Whether the player's menu manager can be read straight off the player. Enhanced has
+# it there; if the original GOTY turns out not to, the old search is used instead.
+direct_menus = True
+
+
+def shop_on_screen(pc: UObject) -> bool:
+    """Whether a vendor's screen is up."""
+    global direct_menus
+
+    if direct_menus:
+        try:
+            manager = pc.GFxUIManager
+        except AttributeError:
+            direct_menus = False
+        else:
+            if manager is not None:
+                playing = manager.GetPlayingMovie()
+                return playing is not None and "VendingMachine" in str(playing.Class.Name)
+
+    for manager in unrealsdk.find_all("WillowGFxUIManager"):
+        try:
+            playing = manager.GetPlayingMovie()
+        except Exception:
+            continue
+        if playing is not None and "VendingMachine" in str(playing.Class.Name):
+            return True
+    return False
 
 
 def compass_on_screen(pc: UObject) -> bool:
@@ -847,17 +1072,7 @@ def on_render(
         # frame is too slow, so it is asked now and then and only the answer is kept.
         if now - shop_asked >= SHOP_SECONDS:
             shop_asked = now
-            shop_open = False
-            for manager in unrealsdk.find_all("WillowGFxUIManager"):
-                try:
-                    playing = manager.GetPlayingMovie()
-                except Exception:
-                    continue
-                if playing is None:
-                    continue
-                if "VendingMachine" in str(playing.Class.Name):
-                    shop_open = True
-                    break
+            shop_open = shop_on_screen(pc)
 
         if shop_open:
             return
@@ -934,6 +1149,7 @@ def on_render(
         top = bottom - MARK_HEIGHT
 
         middle = int((top + bottom) / 2)
+        size_x = canvas.SizeX
 
         # Whatever sits on the same stretch of the bar is one mark, the nearest of
         # them, since they would be drawn on top of each other anyway.
@@ -945,7 +1161,7 @@ def on_render(
                 continue
 
             across = int(
-                canvas.SizeX
+                size_x
                 * (COMPASS_CENTRE + COMPASS_HALF_WIDTH * offset / COMPASS_ARC),
             )
             gap = ((x - hx) ** 2 + (y - hy) ** 2 + (z - hz) ** 2) ** 0.5

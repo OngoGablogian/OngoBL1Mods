@@ -11,6 +11,11 @@
 # Quest items are picked out the same way as in Loot Radar. Ones the game is still hiding because
 # their mission isn't active are checked about once a second and lit as soon as they appear.
 #
+# Each dynamic light makes the game draw everything it touches again, so a big pile of loot with a
+# light on every item gets expensive. Twice a second the lights are sorted by distance to the
+# player and only the nearest few (the Maximum Lights option) stay on. A light that's already on
+# gets a little leeway, so lights at the edge of the limit don't flicker.
+#
 # Borderlands 1 doesn't have every function the Borderlands 2 version relies on, so the rarity
 # colour and the attachment each try a few ways in turn. The first light made each session writes
 # a line to unrealsdk.log saying which ways worked.
@@ -25,6 +30,17 @@ from unrealsdk import logging
 from unrealsdk.hooks import Type
 from unrealsdk.unreal import BoundFunction, UObject, WeakPointer, WrappedStruct
 
+try:
+    from mods_base import get_pc
+except ImportError:
+
+    def get_pc() -> UObject | None:
+        try:
+            return unrealsdk.find_class("WillowPlayerController").ClassDefaultObject.GetPlayerController()
+        except Exception:
+            return None
+
+
 __version__: str
 __version_info__: tuple[int, ...]
 
@@ -36,6 +52,13 @@ LIGHT_HEIGHT = 15
 # How often hidden quest items are checked to see whether their mission has made them appear, in
 # seconds.
 QUEST_CHECK_SECONDS = 1.0
+
+# How often the light limit picks which lights stay on, in seconds.
+LIMIT_CHECK_SECONDS = 0.5
+
+# Squared distances of lights that are already on are multiplied by this before sorting, so an
+# unlit item has to be about 8% closer than a lit one to take its place.
+SWAP_LEEWAY = 0.85
 
 # Every class that counts as "weapons and gear". Checked against the whole class hierarchy, so
 # subclasses count too. Borderlands 1 calls class mods "command decks" internally.
@@ -61,6 +84,11 @@ def on_option_change(option: Any, value: Any) -> None:
     # The option's value is only updated after this runs, so the new value is passed along.
     # Options can't be dictionary keys, so they're looked up by name.
     refresh_all({option.identifier: value})
+
+
+def on_limit_change(option: Any, value: Any) -> None:
+    # Only which lights are on changes, so there's no need to rebuild them.
+    apply_limit({option.identifier: value})
 
 
 weapons_gear_only = BoolOption(
@@ -97,12 +125,12 @@ brightness = SliderOption(
 
 radius = SliderOption(
     "Light Radius",
-    300,
+    200,
     10,
     1024,
     10,
     False,
-    description="Choose how far you want the light radius to go.\nDefault Value: 300",
+    description="Choose how far you want the light radius to go.\nDefault Value: 200",
     on_change_while_enabled=on_option_change,
 )
 
@@ -119,6 +147,21 @@ falloff = SliderOption(
         "\nDefault Value: 40"
     ),
     on_change_while_enabled=on_option_change,
+)
+
+max_lights = SliderOption(
+    "Maximum Lights",
+    10,
+    0,
+    50,
+    1,
+    True,
+    description=(
+        "Only this many of the lights nearest you stay on, which keeps the frame rate up around big piles of loot."
+        " Set to 0 for no limit."
+        "\nDefault Value: 10"
+    ),
+    on_change_while_enabled=on_limit_change,
 )
 
 
@@ -216,8 +259,21 @@ def get_rarity_color(pickup: UObject) -> WrappedStruct:
 # ---------------------------------------------------------------------------------------------------
 # Lights
 # ---------------------------------------------------------------------------------------------------
-# Every light this mod has made, with the pickup it sits on, so they can be taken off again.
-_lights: list[tuple[WeakPointer, WeakPointer]] = []
+class Lit:
+    """A light this mod made, the pickup it sits on, and whether the light limit has it on."""
+
+    __slots__ = ("light", "on", "pickup")
+
+    def __init__(self, pickup: UObject, light: UObject) -> None:
+        self.pickup = WeakPointer(pickup)
+        self.light = WeakPointer(light)
+        self.on = True
+
+
+# Every light this mod has made, so they can be switched by the limit and taken off again.
+_lights: list[Lit] = []
+_next_limit_check = 0.0
+_limit_reported = False
 
 # Quest items the game is still keeping hidden, waiting for their mission to show them.
 _waiting: list[WeakPointer] = []
@@ -283,6 +339,10 @@ def is_enabled(pickup: UObject) -> bool:
 
 
 def has_light(pickup: UObject) -> bool:
+    # A light the limit has detached isn't in Components any more, so the mod's own list is
+    # checked as well.
+    if any(entry.pickup() == pickup for entry in _lights):
+        return True
     try:
         for component in pickup.Components:
             if component is not None and component.Class.Name == "PointLightComponent":
@@ -308,6 +368,16 @@ def attach(pickup: UObject, light: UObject) -> bool:
     return False
 
 
+def detach(pickup: UObject, light: UObject) -> bool:
+    for name in ("WorldBodyDetachComponent", "DetachComponent"):
+        try:
+            getattr(pickup, name)(light)
+        except Exception:
+            continue
+        return True
+    return False
+
+
 def set_if_present(light: UObject, name: str, value: Any) -> None:
     try:
         setattr(light, name, value)
@@ -316,7 +386,7 @@ def set_if_present(light: UObject, name: str, value: Any) -> None:
 
 
 def add_light(pickup: UObject, overrides: dict | None = None) -> None:
-    global _reported
+    global _reported, _next_limit_check
     try:
         if pickup is None or pickup.Inventory is None:
             return
@@ -364,7 +434,9 @@ def add_light(pickup: UObject, overrides: dict | None = None) -> None:
         set_if_present(light, name, False)
 
     if attach(pickup, light):
-        _lights.append((WeakPointer(pickup), WeakPointer(light)))
+        _lights.append(Lit(pickup, light))
+        # A chest or boss can drop a lot at once, so the limit runs on the next frame.
+        _next_limit_check = 0.0
 
     if not _reported:
         _reported = True
@@ -375,19 +447,91 @@ def add_light(pickup: UObject, overrides: dict | None = None) -> None:
 
 
 def remove_all() -> None:
-    for pickup_ptr, light_ptr in _lights:
-        pickup = pickup_ptr()
-        light = light_ptr()
+    for entry in _lights:
+        pickup = entry.pickup()
+        light = entry.light()
         if pickup is None or light is None:
             continue
-        for detach in ("WorldBodyDetachComponent", "DetachComponent"):
-            try:
-                getattr(pickup, detach)(light)
-                break
-            except Exception:
-                continue
+        detach(pickup, light)
     _lights.clear()
     _waiting.clear()
+
+
+# ---------------------------------------------------------------------------------------------------
+# Light limit
+# ---------------------------------------------------------------------------------------------------
+def player_location() -> tuple[float, float, float] | None:
+    try:
+        pc = get_pc()
+    except Exception:
+        return None
+    if pc is None:
+        return None
+    for source in ("Pawn", None):
+        try:
+            actor = pc if source is None else getattr(pc, source)
+            if actor is None:
+                continue
+            loc = actor.Location
+            return (loc.X, loc.Y, loc.Z)
+        except Exception:
+            continue
+    return None
+
+
+def set_on(entry: Lit, on: bool) -> None:
+    """Switches a light on or off, with SetEnabled if the game has it, otherwise by detaching it."""
+    pickup = entry.pickup()
+    light = entry.light()
+    if pickup is None or light is None:
+        return
+    try:
+        light.SetEnabled(on)
+        _how.setdefault("toggle", "SetEnabled")
+    except Exception:
+        done = attach(pickup, light) if on else detach(pickup, light)
+        if not done:
+            return
+        _how.setdefault("toggle", "detach and attach")
+    entry.on = on
+
+
+def apply_limit(overrides: dict | None = None) -> None:
+    """Keeps only the nearest lights on, and forgets lights whose pickup is gone."""
+    global _limit_reported
+    _lights[:] = [e for e in _lights if e.pickup() is not None and e.light() is not None]
+    if not _lights:
+        return
+
+    limit = int(setting(max_lights, overrides))
+    if limit <= 0 or len(_lights) <= limit:
+        keep = None
+    else:
+        origin = player_location()
+        if origin is None:
+            return
+        ox, oy, oz = origin
+        scored = []
+        for entry in _lights:
+            try:
+                loc = entry.pickup().Location
+                dist = (loc.X - ox) ** 2 + (loc.Y - oy) ** 2 + (loc.Z - oz) ** 2
+            except Exception:
+                continue
+            if entry.on:
+                dist *= SWAP_LEEWAY
+            scored.append((dist, entry))
+        scored.sort(key=lambda pair: pair[0])
+        keep = {id(entry) for _, entry in scored[:limit]}
+
+    for entry in _lights:
+        want = keep is None or id(entry) in keep
+        if entry.on != want:
+            set_on(entry, want)
+
+    if not _limit_reported and "toggle" in _how:
+        _limit_reported = True
+        log(f"Light limit switched a light. Switched with: {_how['toggle']}")
 
 
 def check_waiting() -> None:
@@ -436,6 +580,7 @@ def refresh_all(overrides: dict | None = None) -> None:
     """Rebuilds every light, so a changed option shows on loot already on the ground."""
     remove_all()
     light_all(overrides)
+    apply_limit(overrides)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -448,19 +593,22 @@ def on_spawn_particles(obj: UObject, _2: WrappedStruct, _3: Any, _4: BoundFuncti
 
 @hook("Engine.GameViewportClient:PostRender", Type.POST)
 def on_render(_1: UObject, _2: WrappedStruct, _3: Any, _4: BoundFunction) -> None:
-    global _next_quest_check
-    if not _waiting:
+    global _next_quest_check, _next_limit_check
+    if not _lights and not _waiting:
         return
     now = time.monotonic()
-    if now < _next_quest_check:
-        return
-    _next_quest_check = now + QUEST_CHECK_SECONDS
-    check_waiting()
+    if _waiting and now >= _next_quest_check:
+        _next_quest_check = now + QUEST_CHECK_SECONDS
+        check_waiting()
+    if _lights and now >= _next_limit_check:
+        _next_limit_check = now + LIMIT_CHECK_SECONDS
+        apply_limit()
 
 
 def on_enable() -> None:
     # Loot already lying around when the mod is turned on gets lit straight away.
     light_all()
+    apply_limit()
 
 
 def on_disable() -> None:
@@ -468,7 +616,7 @@ def on_disable() -> None:
 
 
 mod = build_mod(
-    options=[weapons_gear_only, quest_items, brightness, radius, falloff],
+    options=[weapons_gear_only, quest_items, brightness, radius, falloff, max_lights],
     hooks=[on_spawn_particles, on_render],
     on_enable=on_enable,
     on_disable=on_disable,

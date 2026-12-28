@@ -230,6 +230,9 @@ def try_dash() -> None:
     state.dir_x = x / mag * DASH_SPEED
     state.dir_y = y / mag * DASH_SPEED
     _set_velocity(pawn, state.dir_x, state.dir_y, 0)
+    if state.dashes_used == 1:
+        # Only tick while a dash is in progress or waiting to refill.
+        player_tick_hooks.enable()
     _play_dash_effects(pc)
 
 
@@ -556,10 +559,15 @@ PLAYER_TICK_FUNCS = (
 
 
 def _player_tick(pc: UObject, *_: Any) -> None:
+    if pc != get_pc(possibly_loading=True):
+        # Only our own dash is tracked; another player's tick mustn't stop it in co-op.
+        return
     if (pawn := pc.Pawn) is None:
         return
     key: str = pawn._path_name()  # pyright: ignore[reportPrivateUsage]
     if (state := _states.get(key)) is None:
+        # New pawn (respawn, map change) - nothing left to update.
+        _stop_ticking()
         return
     now: float = pawn.WorldInfo.TimeSeconds
 
@@ -587,6 +595,7 @@ def _player_tick(pc: UObject, *_: Any) -> None:
         state.landed = True
     if not state.active and now >= state.cooldown_end and state.landed:
         state.dashes_used = 0
+        _stop_ticking()
 
 
 _tick = _player_tick
@@ -601,14 +610,21 @@ del _tick, _name
 # ---------------------------------------------------------------------------------------------
 
 
+def _stop_ticking() -> None:
+    _states.clear()
+    player_tick_hooks.disable()
+
+
 def enable() -> None:
     _states.clear()
 
 
 def disable() -> None:
-    _states.clear()
+    _stop_ticking()
 
 
 OPTIONS = [COOLDOWN, CAMERA_SHAKE, CAMERA_SHAKE_STRENGTH]
 KEYBINDS = [dash_key, dash_button]
-HOOKS = [player_tick_hooks]
+# player_tick_hooks isn't listed here, or the mod manager would turn it on with the mod. It's only
+# on while a dash is in progress or waiting to refill.
+HOOKS: list[Any] = []

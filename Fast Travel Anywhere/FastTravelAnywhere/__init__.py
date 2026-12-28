@@ -438,17 +438,27 @@ def _restore(pc: UObject) -> None:
     if _saved_last_visited is not None:
         pc.LastVisitedTeleporter = _saved_last_visited
         _saved_last_visited = None
-    _insert_names(pc)
+    # Put back the same areas as before the save, without reading every mission again.
+    # Opening the fast travel menu works the list out afresh, so an area unlocked by
+    # the mission that triggered this save still shows up there.
+    _insert_names(pc, _last_reached)
 
 
-def _insert_names(pc: UObject) -> None:
+# The areas last put into the station list, so a save can put them back cheaply.
+_last_reached: list[tuple] | None = None
+
+
+def _insert_names(pc: UObject, reached: list[tuple] | None = None) -> None:
     """Put the reached areas into the station list (in memory), right after their DLC
     hub, without moving any of the game's own entries."""
+    global _last_reached
     if _saving or not DLCFastTravel.value:
         return
     names = [n for n in _names(pc) if not n.startswith(PREFIX)]
     lower = [n.lower() for n in names]
-    reached = _reached_areas(pc)
+    if reached is None:
+        reached = _reached_areas(pc)
+    _last_reached = reached
     for dlc in ("dlc4", "dlc3"):
         hub = DLC_HUBS[dlc].lower()
         if hub not in lower:
@@ -492,6 +502,8 @@ def _revert() -> None:
         except Exception as ex:
             _log(f"Couldn't remove added stations: {ex}")
     _ours.clear()
+    global _last_reached
+    _last_reached = None
 
 
 
@@ -1014,6 +1026,32 @@ def _report_trigger(name: str) -> None:
             _log(f"[travel] {label}: <{ex}>")
 
 
+# The New-U menu asks IsFastTravelEnabled to choose between the Fast Travel and the
+# character tab. Opened away from a station, some maps (such as The Bunker) answer no
+# even though their own station allows travel, so the menu is stuck on the character
+# tab. For the hotkey, answer yes unless the game has restricted travel right now.
+_hotkey_menu = False
+
+
+@hook("WillowGame.FastTravelGFxHelper:IsFastTravelEnabled", Type.PRE)
+def _hotkey_fast_travel_enabled(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> Any:
+    if not _hotkey_menu:
+        return None
+    pc = get_pc()
+    try:
+        if pc is None or pc.bTeleporterRestricted or pc.bCinematicMode:
+            return None
+    except Exception:
+        return None
+    return Block, True
+
+
+@hook("WillowGame.RegistrationStationGFxMovie:OnClose", Type.PRE)
+def _on_menu_close(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    global _hotkey_menu
+    _hotkey_menu = False
+
+
 # ---------------------------------------------------------------- keybind
 
 @keybind(
@@ -1026,6 +1064,8 @@ def doFastTravel() -> None:
     pc = get_pc()
     if pc is None or pc.Pawn is None:
         return
+    global _hotkey_menu
+    _hotkey_menu = True
     pc.PlayGfxMovieDefinition("ui_registration_station.Definitions.registration_station_def")
 
 

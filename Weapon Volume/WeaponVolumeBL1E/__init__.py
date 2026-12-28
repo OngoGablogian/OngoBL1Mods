@@ -16,8 +16,8 @@ from unrealsdk import logging
 from unrealsdk.hooks import Type, add_hook, remove_hook
 from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
-__version_info__: tuple[int, int, int] = (1, 0, 1)
-__version__: str = "1.0.1"
+__version_info__: tuple[int, int, int] = (1, 0, 2)
+__version__: str = "1.0.2"
 __author__: str = "Ongo"
 
 
@@ -53,7 +53,7 @@ def log_error_once(where: str, ex: BaseException) -> None:
 # --------------------------------------------------------------------------------------------------
 
 
-def _slider(name: str, default: int, description: str = "") -> SliderOption:
+def _slider(name: str, default: int, description: str = "", **kwargs: Any) -> SliderOption:
     return SliderOption(
         name,
         default,
@@ -62,6 +62,7 @@ def _slider(name: str, default: int, description: str = "") -> SliderOption:
         5,
         True,
         description=description or f"Volume of {name.lower()} sounds, as a percentage of stock.",
+        **kwargs,
     )
 
 
@@ -81,6 +82,8 @@ opt_shock = _slider(
     "Shock Effects",
     100,
     "Volume of shock explosion and electrocution sounds. Does not change the firing zap of some shock weapons. Not affected by the master slider.",
+    # Runs before the value updates, so this only leaves a note for the next sound
+    on_change_while_enabled=lambda _opt, _value: mark_shock_dirty(),
 )
 
 opt_own_only = BoolOption(
@@ -290,6 +293,8 @@ def scale_effect_cue(cue: UObject, cue_path: str, label: str, option: SliderOpti
 
 
 last_shock_scan = 0.0
+SHOCK_RESCAN_SECONDS = 60.0
+_shock_dirty = False
 
 
 def scale_all_shock_cues(force: bool = False) -> None:
@@ -298,12 +303,15 @@ def scale_all_shock_cues(force: bool = False) -> None:
 
     Some shock sounds are started by the engine itself (e.g. from particle effects) and never go
     through the script functions we hook, so we also set their volume ahead of time. New cues are
-    picked up by rescanning at most every few seconds.
+    picked up when the slider changes, a map loads, or at most once a minute. Nothing is searched
+    while the slider is at 100, since there is nothing to change.
     """
-    global last_shock_scan  # noqa: PLW0603
+    global last_shock_scan, _shock_dirty  # noqa: PLW0603
     now = time.monotonic()
-    if not force and now - last_shock_scan < 5:
-        return
+    if not force and not _shock_dirty:
+        if opt_shock.value == 100 or now - last_shock_scan < SHOCK_RESCAN_SECONDS:
+            return
+    _shock_dirty = False
     last_shock_scan = now
     try:
         for cue in unrealsdk.find_all("SoundCue", exact=False):
@@ -313,6 +321,19 @@ def scale_all_shock_cues(force: bool = False) -> None:
                 scale_effect_cue(cue, cue_path, "shock", opt_shock)
     except Exception as ex:  # noqa: BLE001
         log_error_once("scale_all_shock_cues", ex)
+
+
+def mark_shock_dirty(*_: Any) -> None:
+    """Asks for one rescan the next time any sound plays."""
+    global _shock_dirty  # noqa: PLW0603
+    _shock_dirty = True
+
+
+@mods_hook("Engine.WorldInfo:PostBeginPlay", hook_type=Type.POST)
+def on_world_begin_play(*_: Any) -> None:
+    # Cues loaded from disk are back at stock volume
+    if opt_shock.value != 100:
+        mark_shock_dirty()
 
 
 def scale_effect_component(component: UObject) -> None:
@@ -668,7 +689,8 @@ def restore_stock_volumes() -> None:
 def on_enable() -> None:
     log(f"v{__version__} loaded for {Game.get_current().name}")
     set_probes(opt_debug.value)
-    scale_all_shock_cues(force=True)
+    if opt_shock.value != 100:
+        scale_all_shock_cues(force=True)
 
 
 def on_disable() -> None:
@@ -679,6 +701,7 @@ def on_disable() -> None:
 def reset_sliders(_: ButtonOption) -> None:
     for option in (opt_master, opt_grenade, opt_shock, *TYPE_OPTIONS.values()):
         option.value = 100
+    mark_shock_dirty()  # In case setting the value does not trigger the callback
 
 
 mod = build_mod(

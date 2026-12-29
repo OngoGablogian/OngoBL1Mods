@@ -6,6 +6,7 @@ A collection of **Borderlands GOTY / GOTY Enhanced** mods for the [willow1-mod-m
 
 | Mod | Description | Games | Download |
 | --- | --- | --- | --- |
+| [Autopickup BL1E](Autopickup%20BL1E/README.md) | Automatically picks up ammo, money, health and quest collectibles, even straight out of chests and lockers. Modified version of galqawala's *AutopickupBL1E*, with the "Full" interact bug fixed. | GOTY, GOTY Enhanced | [AutopickupBL1E.sdkmod](https://github.com/OngoGablogian/OngoBL1Mods/raw/refs/heads/main/Autopickup%20BL1E/AutopickupBL1E.sdkmod) |
 | [Double Jump Dash](Double%20Jump%20Dash/README.md) | Double jump and dash in mid-air. Ported from ZetaDaemon's *Movement Tech* and juso's *BL2 Eternal*. | GOTY, GOTY Enhanced | [DoubleJumpDash.sdkmod](https://github.com/OngoGablogian/OngoBL1Mods/raw/refs/heads/main/Double%20Jump%20Dash/DoubleJumpDash.sdkmod) |
 | [Fast Travel Anywhere](Fast%20Travel%20Anywhere/README.md) | Keybind to open the Fast Travel / Respec menu from anywhere. Extracted from Pyrex's *Bonk Utilities*. | GOTY, GOTY Enhanced | [FastTravelAnywhere.sdkmod](https://github.com/OngoGablogian/OngoBL1Mods/raw/refs/heads/main/Fast%20Travel%20Anywhere/FastTravelAnywhere.sdkmod) |
 | [Item Lights](Item%20Lights/README.md) | Adds a light above items on the ground, colored by rarity, so loot is easier to spot. Ported from RedxYeti's *Item Lights*. | GOTY, GOTY Enhanced | [ItemLights.sdkmod](https://github.com/OngoGablogian/OngoBL1Mods/raw/refs/heads/main/Item%20Lights/ItemLights.sdkmod) |

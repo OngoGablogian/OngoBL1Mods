@@ -12,16 +12,40 @@ A **Borderlands GOTY / GOTY Enhanced** mod for the [willow1-mod-manager](https:/
   - **The Secret Armory of General Knoxx:** The Ridgeway, Sunken Sea, Lockdown Palace, The Crimson Tollway, Deep Fathoms, Moxxi's Red Light, Road's End, Crimson Armory, Circle of Duty, Crawmerax's Lair
   - **Claptrap's New Robot Revolution:** Hyperion Dump, Sanders Gorge, Dividing Faults, Scorched Snake Canyon, Wayward Pass, Arid Badlands (Claptrap)
 - **"You are here" arrow:** the menu marks your current location, including when you open it with the keybind and in the added DLC areas.
-- Pressing the key on the main menu or a loading screen does nothing.
+- **DLC quest markers:** the menu's quest diamond shows the DLC area where your active mission actually is, instead of always showing the DLC's hub. It also keeps your active mission when the game swaps it for a finished DLC story mission. See [DLC Quest Markers](#dlc-quest-markers) below.
+- Pressing the key on the main menu or a loading screen does nothing (no errors).
 
 ## Your save is never changed
 
-This mod never writes to your save. It only reads what the game has already loaded from it:
+This mod never adds anything to your save. It only reads what the game has already loaded from it:
 
 - The added stations exist only in game memory. Every time the game saves, the mod takes them out of the station list first and puts them back afterwards, so the saved list is exactly what the unmodded game would save.
 - If you save while you're at one of the added stations, your saved location is the DLC's hub station, so the save loads normally without the mod.
+- No mission's progress or status is ever changed.
 
 You can remove the mod at any time and your saves will work in the unmodded game.
+
+The one thing the mod can set is **which mission is active**, and only to put back the mission you had already chosen. See [DLC Quest Markers](#dlc-quest-markers).
+
+## DLC Quest Markers
+
+This option is **on by default**. You can turn it off in the mod's options.
+
+**What it does:**
+
+- **Quest diamond:** for an active DLC mission, the fast travel menu's quest diamond goes on the area where the mission is. Once it's ready to turn in, the diamond moves to where you turn it in, the same as the Mission Log. Missions from the main game aren't changed. The mod only changes this in game memory, and only while the menu is open. It puts the game's own value back when the menu closes or you travel.
+- **Keeps your active mission:** the first time you enter each DLC after loading a save, the game itself makes that DLC's story mission active (for example *Operation Trap Claptrap Trap, Phase Four: Reboot* or *Hitching A Ride*), even if you finished it long ago. This happens without the mod too, whether you arrive by fast travel, by walking in, or by loading a save that's inside the DLC. With this option on, the mod switches back to the mission you had selected.
+
+**How it keeps your save safe:** your active mission is part of your save, so this is the one value the mod can change. It only ever sets it back to the mission you chose yourself, which is a normal, vanilla value, and only when all of these are true:
+
+- the game switched your mission during your first arrival in that DLC since the save was loaded. Later trips are left alone, because the game doesn't switch then.
+- the mission the game switched to is a finished story mission from the same DLC you just entered.
+- the mission you had is still unfinished.
+- you're playing single player or are the co-op host.
+
+It uses the game's own step for selecting a mission, the same one the Mission Log uses. Nothing else in your save is touched: no mission is added, removed, started or finished, so nothing is locked out and 100% completion isn't affected. A save made with this option on loads exactly the same in the unmodded game.
+
+With the option off, the quest diamond stays on the DLC's hub as in the unmodded game. If the game switches your active mission, you can pick yours again in the Mission Log.
 
 ## Arid Badlands (Claptrap)
 
@@ -30,6 +54,7 @@ Fast travelling to Arid Badlands puts you at the Wayward Pass entrance, the same
 ## Options
 
 - **DLC Fast Travel** (on by default): turns the added DLC stations on or off.
+- **DLC Quest Markers** (on by default): places the quest diamond on the DLC area where your active mission is, and switches your active mission back if the game changes it to a finished DLC story mission when you first enter that DLC. Needs DLC Fast Travel. See [DLC Quest Markers](#dlc-quest-markers).
 
 ## Troubleshooting
 

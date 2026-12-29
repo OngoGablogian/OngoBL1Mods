@@ -11,6 +11,7 @@
 # your mission progress. The extra stations exist only in game memory, and they
 # are taken out of the station list (and the last-visited station is put back to
 # a normal one) whenever the game saves, then put back afterwards.
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -147,6 +148,25 @@ DLCFastTravel = BoolOption(
         "appears once your save shows you've been there. Nothing is written to your save."
     ),
     on_change_while_enabled=_on_dlc_toggle,
+)
+def _on_markers_toggle(_: BoolOption, new_value: bool) -> None:
+    _log(f"Setting changed: DLC Quest Markers = {new_value}")
+    if not new_value:
+        _undo_diamond()
+
+
+DLCQuestMarkers = BoolOption(
+    "DLC Quest Markers",
+    True,
+    "On",
+    "Off",
+    description=(
+        "Puts the fast travel menu's quest diamond on the DLC area where your active "
+        "mission takes place, instead of the DLC's hub. Also switches back to your active "
+        "mission if the game changes it to a finished DLC story mission when you first "
+        "arrive in that DLC."
+    ),
+    on_change_while_enabled=_on_markers_toggle,
 )
 DebugLog = BoolOption(
     "Debug Log",
@@ -480,6 +500,7 @@ def _refresh(pc: UObject | None) -> None:
 
 
 def _revert() -> None:
+    _undo_diamond()
     pc = get_pc()
     if pc is not None:
         try:
@@ -578,6 +599,7 @@ def _after_apply(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunctio
 
 @hook("WillowGame.FastTravelGFxHelper:Init", Type.PRE)
 def _before_menu(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    _undo_diamond()  # work the diamond out afresh each time the menu opens
     _load_postcards()
     _refresh(get_pc())
 
@@ -696,6 +718,7 @@ def _add_menu_entries(helper: UObject) -> bool:
 @hook("WillowGame.RegistrationStationGFxMovie:extEnterTeleportScreen", Type.POST)
 def _after_teleport_screen(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
     pc = get_pc()
+    _log(f"Settings: DLC Fast Travel={DLCFastTravel.value}, DLC Quest Markers={DLCQuestMarkers.value}")
     try:
         for helper in unrealsdk.find_all("FastTravelGFxHelper", exact=False):
             if "Default__" in str(helper):
@@ -719,8 +742,372 @@ def _before_send(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunctio
     try:
         _add_menu_entries(obj)
         _point_arrow(obj)
+        _point_diamond(obj)
     except Exception as ex:
         _log(f"Couldn't update the menu: {ex}")
+
+
+# ---------------------------------------------------------------- quest diamond
+
+# The menu puts the quest diamond on the active mission's fast travel station, and
+# every DLC mission names its DLC's hub there. The mission's own waypoints name the map
+# where it currently takes place (the same area the Mission Log shows), so while the
+# menu is open the mission's stations point at that map's entry instead. Only the
+# mission definition in game memory is changed, never the save, and it is put back
+# when the menu closes.
+_diamond_changed: list[tuple[UObject, str, str]] = []
+_diamond_for: str | None = None   # the active mission already handled while this menu is open
+
+
+def _active_mission(pc: UObject) -> tuple[UObject | None, int]:
+    """The active mission and its status in the current playthrough. Read-only."""
+    try:
+        pt = pc.MissionPlaythroughData[pc.GetCurrentPlaythrough()]
+        mdef = pt.ActiveMission
+        if mdef is None:
+            return None, -1
+        path = mdef._path_name()
+        for entry in pt.MissionList:
+            if entry.MissionDef is not None and entry.MissionDef._path_name() == path:
+                return mdef, int(entry.Status)
+        return mdef, -1
+    except Exception as ex:
+        _log(f"Couldn't read the active mission: {ex}")
+        return None, -1
+
+
+def _station_maps() -> dict[str, str]:
+    """Station name -> map, for every station the game knows, ours included."""
+    out: dict[str, str] = {}
+    for lookup in [_master_lookup()] + [_dlc_list(d) for d in ("dlc1", *DLC_HUBS)]:
+        if lookup is None:
+            continue
+        try:
+            for o in lookup.OutpostLookupList:
+                if o is not None:
+                    out.setdefault(str(o.OutpostName), _map_of(str(o.OutpostPathName)))
+        except Exception:
+            continue
+    return out
+
+
+def _log_active(when: str) -> None:
+    """Debug log only: which mission is active. Read only."""
+    if not DebugLog.value:
+        return
+    pc = get_pc()
+    if pc is None:
+        return
+    mdef, status = _active_mission(pc)
+    try:
+        name = mdef.MissionName if mdef is not None else None
+    except Exception:
+        name = mdef
+    _log(f"Active mission {when}: {name} (status {status})")
+
+
+# The first time a DLC loads after a save is loaded (by fast travel, a New-U station or
+# loading the save in that DLC), the game makes that DLC's story mission active, even
+# when it's already finished. This only changes which mission is active: no mission
+# status changes, so nothing is locked out. With "DLC Quest Markers" on, the mod puts back
+# the mission that was active before, but only when all of these hold:
+#   - it's the first arrival in that DLC since the save was loaded,
+#   - the game switched to a finished story mission of that same DLC,
+#   - the mission the player had is still unfinished,
+#   - single player or the co-op host.
+# The mission it puts back is read from the game: the one active when the station was
+# picked, or for a save load, the one the game set from the save before switching.
+CHECK_DELAY = 1.0   # backup check: seconds after the player has control
+CHECK_GIVE_UP = 10.0
+TRAVEL_MAX = 60.0   # a trip that takes longer than this is ignored
+_travel: dict[str, Any] = {}
+_entered_dlcs: set[str] = set()   # DLCs arrived in since the save was loaded
+_DLC_RE = re.compile(r"^dlc(\d)", re.I)
+
+
+def _dlc_of(name: str) -> str | None:
+    """'dlc1'/'dlc3'/'dlc4' from a map or mission package name, or None for the main game."""
+    m = _DLC_RE.match(name)
+    return f"dlc{m.group(1)}" if m else None
+
+
+def _current_map(pc: UObject) -> str:
+    """The map the player is in. The world itself lives in a "Loader" package, so this
+    goes by the map the loaded New-U stations belong to. Read-only."""
+    counts: dict[str, int] = {}
+    try:
+        for obj in unrealsdk.find_all("EmergencyTeleportOutpost", exact=False):
+            name = _map_of(obj._path_name())
+            if name.startswith(("default__", "menumap", "loader", "transient")) or "default__" in str(obj).lower():
+                continue
+            counts[name] = counts.get(name, 0) + 1
+    except Exception:
+        pass
+    if not counts:
+        return ""
+    return max(counts, key=lambda k: counts[k])
+
+
+def _mission_status(pc: UObject, mdef: UObject) -> int:
+    """A mission's status in the current playthrough, or -1. Read-only."""
+    try:
+        path = mdef._path_name()
+        for entry in pc.MissionPlaythroughData[pc.GetCurrentPlaythrough()].MissionList:
+            if entry.MissionDef is not None and entry.MissionDef._path_name() == path:
+                return int(entry.Status)
+    except Exception:
+        pass
+    return -1
+
+
+def _remember_active(pc: UObject | None, why: str = "station picked") -> None:
+    """At the moment a station is picked, or a save's missions are applied: which mission
+    is active. Read-only."""
+    _stop_mission_check()
+    _travel.clear()
+    if pc is None:
+        return
+    mdef, status = _active_mission(pc)
+    if not (DLCFastTravel.value and DLCQuestMarkers.value):
+        return
+    if mdef is not None and status in (1, 2, 3):
+        _travel.update(mission=mdef, path=mdef._path_name(), name=str(mdef.MissionName),
+                       picked=time.monotonic(), why=why)
+        _log(f"[mission] remembered {mdef.MissionName} ({why})")
+
+
+_load_capture = False   # a save is being loaded: the next active mission set is the save's own
+
+
+@hook("WillowGame.WillowPlayerController:ApplyMissionProfileData", Type.PRE)
+def _on_missions_applied(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    """A save's missions are being put on the player. Right after this the game sets the
+    save's active mission, and only later any DLC switch. The main menu's character
+    preview does this too: skip it."""
+    global _load_capture
+    try:
+        if obj._path_name().lower().startswith("menumap"):
+            return
+    except Exception:
+        return
+    _stop_mission_check()
+    _travel.clear()
+    _entered_dlcs.clear()
+    _load_capture = True
+
+
+@hook("WillowGame.WillowPlayerController:SetActiveMission", Type.PRE)
+def _on_set_active(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    """During a save load, the first mission the game makes active is the one in the save.
+    It is only read here: the call goes ahead as normal."""
+    global _load_capture
+    if not _load_capture:
+        return
+    _load_capture = False
+    if not (DLCFastTravel.value and DLCQuestMarkers.value):
+        return
+    try:
+        mdef = args.InMission
+        if mdef is None:
+            return
+        _travel.update(mission=mdef, path=mdef._path_name(), name=str(mdef.MissionName),
+                       picked=time.monotonic(), why="save loaded")
+        _log(f"[mission] remembered {mdef.MissionName} (save loaded)")
+    except Exception as ex:
+        _log(f"[mission] couldn't read the save's mission: {ex}")
+
+
+def _note_arrival(pc: UObject) -> None:
+    """Called once per map load: was this the first arrival in its DLC since the save loaded?"""
+    if not (DLCFastTravel.value and DLCQuestMarkers.value):
+        return
+    if _travel.get("first_in_dlc") is not None and _travel.get("map_noted"):
+        return  # the game reports each load twice; the second report needs nothing
+    current = _current_map(pc)
+    dlc = _dlc_of(current)
+    if _travel and "first_in_dlc" not in _travel:
+        _travel["map"] = current
+        _travel["map_noted"] = True
+        _travel["first_in_dlc"] = dlc is not None and dlc not in _entered_dlcs
+    if dlc is not None:
+        _entered_dlcs.add(dlc)
+
+
+def _start_mission_check(pc: UObject | None = None) -> None:
+    """The new map has loaded. The game makes its DLC switch before this point, so if it
+    already happened, deal with it now, behind the loading screen. Otherwise check again
+    once the player has control, in case the game switches later."""
+    if not _travel or _travel.get("checking") or _travel.get("done"):
+        return
+    if time.monotonic() - _travel["picked"] > TRAVEL_MAX:
+        _travel.clear()
+        return
+    if pc is not None:
+        current, status = _active_mission(pc)
+        if current is not None and current._path_name() != _travel["path"] and status == 4:
+            _travel["done"] = True
+            _log("[mission] checked while the map loaded")
+            _check_active_after_travel(pc)
+            return
+    if not _travel.get("first_in_dlc"):
+        _travel["done"] = True  # nothing can be switched back on this trip
+        return
+    _travel.update(checking=True, loaded=time.monotonic(), ready=None)
+    for path in TICK_FUNCS:
+        try:
+            add_hook(path, Type.POST, "FTA_MissionCheck", _mission_check_tick)
+        except Exception:
+            pass
+
+
+def _stop_mission_check() -> None:
+    for path in TICK_FUNCS:
+        try:
+            remove_hook(path, Type.POST, "FTA_MissionCheck")
+        except Exception:
+            pass
+    if _travel:
+        _travel["checking"] = False
+
+
+def _mission_check_tick(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    now = time.monotonic()
+    if not _travel.get("checking"):
+        _stop_mission_check()
+        return
+    if now - _travel["loaded"] > CHECK_GIVE_UP:
+        _log("[mission] gave up waiting for the player to have control")
+        _travel["done"] = True
+        _stop_mission_check()
+        return
+    pc = get_pc()
+    try:
+        in_control = pc is not None and pc.Pawn is not None and not pc.bCinematicMode and _saving == 0
+    except Exception:
+        in_control = False
+    if not in_control:
+        _travel["ready"] = None
+        return
+    if _travel.get("ready") is None:
+        _travel["ready"] = now
+    if now - _travel["ready"] < CHECK_DELAY:
+        return
+    _travel["done"] = True
+    _stop_mission_check()
+    _check_active_after_travel(pc)
+
+
+def _check_active_after_travel(pc: UObject) -> None:
+    original = _travel.get("mission")
+    current, status = _active_mission(pc)
+    if original is None or current is None:
+        return
+    if current._path_name() == _travel["path"] or status != 4:
+        return  # unchanged, or changed to something unfinished: leave it alone
+    if _mission_status(pc, original) not in (1, 2, 3):
+        return  # the old mission isn't unfinished any more
+    if not (DLCFastTravel.value and DLCQuestMarkers.value):
+        return
+    name = _travel["name"]
+    _log(f"[mission] the game switched the active mission from {name} to the finished {current.MissionName}")
+    map_dlc = _dlc_of(_travel.get("map", ""))
+    mission_dlc = _dlc_of(current._path_name())
+    plot = bool(getattr(current, "bPlotCritical", False))
+    _log(f"[mission] map {_travel.get('map')} ({map_dlc}), first arrival in it: {_travel.get('first_in_dlc')}, "
+         f"switched-to mission from {mission_dlc}, story mission: {plot}")
+    if not _travel.get("first_in_dlc"):
+        _log("[mission] not the first arrival in this DLC; leaving the active mission as is")
+        return
+    if map_dlc is None or mission_dlc != map_dlc or not plot:
+        _log("[mission] not this DLC's story mission; leaving the active mission as is")
+        return
+    if not _can_restore(pc):
+        _log("[mission] not the host; leaving the active mission as is")
+        return
+    _restore_active(pc, original)
+
+
+def _can_restore(pc: UObject) -> bool:
+    """Single player or the co-op host only."""
+    try:
+        return int(pc.WorldInfo.NetMode) in (0, 2)  # standalone, listen server
+    except Exception:
+        return False
+
+
+def _restore_active(pc: UObject, original: UObject) -> bool:
+    """Put back the player's own mission through the game's own step, then check it."""
+    trackers = [t for t in unrealsdk.find_all("MissionTracker", exact=False)
+                if "Default__" not in str(t) and not str(t).startswith("menumap")]
+    try:
+        if len(trackers) == 1:
+            trackers[0].ServerSetActiveMission(original)
+        else:
+            pc.SetActiveMission(original)
+    except Exception as ex:
+        _log(f"[mission] couldn't restore {_travel['name']}: {ex}")
+        return False
+    current, _status = _active_mission(pc)
+    if current is not None and current._path_name() == _travel["path"]:
+        _log(f"[mission] restored {_travel['name']} as the active mission")
+        return True
+    _log(f"[mission] restoring {_travel['name']} didn't take")
+    return False
+
+
+def _undo_diamond() -> None:
+    global _diamond_for
+    _diamond_for = None
+    while _diamond_changed:
+        mdef, target, turnin = _diamond_changed.pop()
+        try:
+            mdef.TargetFastTravelStation = target
+            mdef.TurnInFastTravelStation = turnin
+        except Exception as ex:
+            _log(f"Couldn't put back the mission's stations: {ex}")
+
+
+def _point_diamond(helper: UObject) -> None:
+    """The game updates the menu many times while it's open. The diamond is worked out on
+    the first update only; later updates with the same active mission do nothing."""
+    global _diamond_for
+    if not DLCFastTravel.value or not DLCQuestMarkers.value:
+        _undo_diamond()
+        return
+    pc = get_pc()
+    if pc is None:
+        return
+    try:
+        active = pc.MissionPlaythroughData[pc.GetCurrentPlaythrough()].ActiveMission
+        key = active._path_name() if active is not None else ""
+    except Exception:
+        key = None
+    if key is not None and key == _diamond_for:
+        return
+    _undo_diamond()
+    _diamond_for = key
+    mdef, status = _active_mission(pc)
+    try:
+        if mdef is None or not mdef.bIsDlcMissionDefinition or status not in (1, 2, 3):
+            return
+        # 1 = in progress: where the objectives are. 2/3 = done: where it's turned in.
+        wp = mdef.TargetWaypointDefinition if status == 1 else mdef.TurnInWaypointDefinition
+        if wp is None:
+            return
+        where = str(wp.PersistentLevelName).lower()
+        maps = _station_maps()
+        locations = helper.Locations
+        station = next((str(locations[i].OutpostName) for i in range(len(locations))
+                        if maps.get(str(locations[i].OutpostName)) == where), None)
+        current = str(mdef.TargetFastTravelStation) if status == 1 else str(mdef.TurnInFastTravelStation)
+        if station is None or station == current:
+            return
+        _diamond_changed.append((mdef, str(mdef.TargetFastTravelStation), str(mdef.TurnInFastTravelStation)))
+        mdef.TargetFastTravelStation = station
+        mdef.TurnInFastTravelStation = station
+        _log(f"Quest diamond: {mdef.MissionName} ({where}) on {station}")
+    except Exception as ex:
+        _log(f"Couldn't place the quest diamond: {ex}")
 
 
 # Travelling to Arid Badlands (Claptrap) from another map loads the map but never moves
@@ -742,10 +1129,14 @@ _watch: dict[str, Any] = {}
 @hook("WillowGame.WillowPlayerController:ServerTeleportPlayerToOutpost", Type.PRE)
 def _on_travel_request(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
     """Runs when a station is picked in the menu, not during loading."""
+    _undo_diamond()
+    if not _watch.get("retrying"):
+        _remember_active(obj)
     try:
         name = str(args.OutpostName)
     except Exception:
         return
+    _log_active("before travel")
     if _watch.get("retrying"):
         return
     if name in RETRY_AREAS or name in ARRIVAL_POINTS:
@@ -830,6 +1221,11 @@ def _before_visibility_done(obj: UObject, args: WrappedStruct, ret: Any, func: B
 def _on_visibility_done(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
     """The game places the player at the station when its second visibility check ends.
     Move them only after that, or the game puts them back. Nothing is read here."""
+    global _load_capture
+    _load_capture = False
+    _log_active("map loaded")
+    _note_arrival(obj)
+    _start_mission_check(obj)
     if _watch.get("arriving"):
         _watch["finishes"] = _watch.get("finishes", 0) + 1
         if _watch["finishes"] >= 2:
@@ -1050,6 +1446,7 @@ def _hotkey_fast_travel_enabled(obj: UObject, args: WrappedStruct, ret: Any, fun
 def _on_menu_close(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
     global _hotkey_menu
     _hotkey_menu = False
+    _undo_diamond()
 
 
 # ---------------------------------------------------------------- keybind
@@ -1071,6 +1468,7 @@ def doFastTravel() -> None:
 
 def _enable() -> None:
     _log("=== Fast Travel Anywhere enabled ===")
+    _log(f"Settings: DLC Fast Travel={DLCFastTravel.value}, DLC Quest Markers={DLCQuestMarkers.value}")
     if DLCFastTravel.value:
         _load_postcards()
         try:
@@ -1081,4 +1479,10 @@ def _enable() -> None:
     _refresh(get_pc())
 
 
-build_mod(options=[DLCFastTravel, DebugLog], on_enable=_enable, on_disable=_revert)
+def _disable() -> None:
+    _stop_mission_check()
+    _travel.clear()
+    _revert()
+
+
+build_mod(options=[DLCFastTravel, DLCQuestMarkers, DebugLog], on_enable=_enable, on_disable=_disable)

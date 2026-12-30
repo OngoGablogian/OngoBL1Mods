@@ -64,7 +64,7 @@ edit_bind = KeybindOption(
 )
 controller_bind = SpinnerOption(
     "Edit Item (Controller)",
-    "None",
+    "Left Stick Click",
     list(CONTROLLER_KEYS),
     description="While in your inventory, press this button on an item to start editing.",
 )
@@ -80,6 +80,14 @@ reopen_inventory = BoolOption(
     "Reopen Inventory After Editing",
     True,
     description="If to go back to your inventory after you finish editing an item.",
+)
+legit_mode = BoolOption(
+    "Legit Mode",
+    True,
+    description=(
+        "If to only show parts, manufacturers and names which the piece of gear you're editing can"
+        " drop with naturally. You can still pick any level and quality."
+    ),
 )
 
 
@@ -139,7 +147,7 @@ def wait_for_inventory_close(
         logging.error("[Vendor Edit] the item disappeared before we could edit it")
         return
     try:
-        open_editor(item, weapon_slot, on_editor_close)
+        open_editor(item, weapon_slot, on_editor_close, legit=legit_mode.value)
     except Exception as ex:  # noqa: BLE001
         dialog.show_error(f"couldn't edit this item: {ex}")
 
@@ -272,7 +280,7 @@ def on_inventory_input(
 
 
 mod = build_mod(
-    options=[edit_bind, controller_bind, copy_bind, paste_bind, reopen_inventory],
+    options=[edit_bind, controller_bind, copy_bind, paste_bind, reopen_inventory, legit_mode],
     hooks=[on_inventory_input],
     on_disable=vendor_movie.close,
 )

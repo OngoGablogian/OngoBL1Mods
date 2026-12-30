@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import copy
 from functools import partial
 
 from mods_base import get_pc
@@ -12,6 +13,7 @@ from unrealsdk.unreal import UObject, WeakPointer, WrappedStruct
 from . import dialog, vendor_movie
 from .codes import export_code
 from .inventory import create_item, has_backpack_room, replace_item, spawn_preview
+from .legit import LegitRules
 from .parts import (
     LEVEL,
     MANUFACTURER,
@@ -32,10 +34,8 @@ from .parts import (
     survives_loading,
     unpack_grade,
 )
+from .repair import repair
 from .ticks import run_later
-
-# The most changes to list when asking if to apply them
-MAX_LISTED_CHANGES = 8
 
 
 def discard_preview(item: UObject) -> None:
@@ -59,8 +59,16 @@ class Session:
     slot_idx: int
     # If to leave the name alone, instead of keeping it in line with the parts
     keep_name: bool
+    # Set in legit mode, to only offer what the item can drop with
+    rules: LegitRules | None
+    # What the item can drop with, no matter the mode, to replace parts the game doesn't accept
+    drop_rules: LegitRules
+    # The names the game would pick for the current draft, by field. None if not worked out yet.
+    natural_names: dict[str, str] | None
     # Every part each slot's had this session, so that you can always go back to them
     past_parts: dict[Slot, list[UObject | None]]
+    # What we last logged as hidden from each tab
+    logged: dict[Slot, str]
 
     previews: list[tuple[UObject, Candidate]]
     page: vendor_movie.Page | None
@@ -68,11 +76,8 @@ class Session:
     # Set if we failed to apply the changes
     error: str | None
 
-    def __init__(self, item: UObject) -> None:
+    def __init__(self, item: UObject, *, legit: bool) -> None:
         self.item = item
-        self.slots = get_slots(item)
-        if not self.slots:
-            raise RuntimeError("there's nothing to change on this item")
         self.slot_idx = 0
         # Name parts carry stats, and are what make a lot of uniques unique, so leave those alone
         # We already rename artifacts to match their element
@@ -81,10 +86,27 @@ class Session:
             name_slots(item),
         )
         self.past_parts = {}
+        self.logged = {}
         self.previews = []
         self.page = None
         self.error = None
+        self.drop_rules = LegitRules(item)
+        self.rules = self.drop_rules if legit else None
+        self.natural_names = None
         self.draft = self.spawn_draft(item.DefinitionData)
+        try:
+            if self.rules is not None:
+                self.rules.log_summary(item)
+            self.slots = self.find_slots()
+            if not self.slots:
+                raise RuntimeError(
+                    "there's nothing else this item can drop with"
+                    if legit
+                    else "there's nothing to change on this item",
+                )
+        except Exception:
+            discard_preview(self.draft)
+            raise
 
     @property
     def slot(self) -> Slot:
@@ -95,6 +117,147 @@ class Session:
         # This isn't part of the definition data, but does affect what parts are available
         draft.PartListCollection = self.item.PartListCollection
         return draft
+
+    def spawn_candidate(self, candidate: Candidate) -> UObject:
+        """Creates the preview for one of the current tab's options."""
+        return spawn_preview(
+            self.item.Class,
+            candidate.def_data,
+            # Only parts and manufacturers affect the name. The game's pick might not match the
+            # item's current name, so don't let anything else trigger it.
+            regenerate_names=not (
+                self.keep_name
+                or candidate.is_current
+                or self.slot.is_name
+                or self.slot in (LEVEL, QUALITY)
+            ),
+        )
+
+    def survives(self, def_data: WrappedStruct) -> bool:
+        return survives_loading(def_data, weapon=is_weapon(self.item))
+
+    def check_name(self, preview: UObject, candidate: Candidate) -> UObject:
+        """
+        Goes back to the current name if the one the game picked would get the item deleted.
+
+        Returns:
+            The preview to use, which may be a new one.
+        """
+        if self.survives(preview.DefinitionData) or not self.survives(candidate.def_data):
+            return preview
+        discard_preview(preview)
+        return spawn_preview(self.item.Class, candidate.def_data)
+
+    def repair_manufacturer(self, candidate: Candidate) -> bool:
+        """
+        Swaps any parts the game won't accept from a new manufacturer.
+
+        Returns:
+            True if the game accepts the item.
+        """
+
+        def finalize(def_data: WrappedStruct, regenerate: bool) -> WrappedStruct:
+            if not regenerate:
+                return def_data
+            temp = spawn_preview(self.item.Class, def_data, regenerate_names=True)
+            final = copy(temp.DefinitionData)
+            discard_preview(temp)
+            return final
+
+        try:
+            result = repair(
+                candidate.def_data,
+                candidate.level,
+                self.drop_rules,
+                self.draft,
+                keep_name=self.keep_name,
+                weapon=is_weapon(self.item),
+                finalize=finalize,
+            )
+        except Exception as ex:  # noqa: BLE001
+            # Don't let one odd item stop the whole menu from opening
+            logging.warning(f"[Vendor Edit] couldn't check {candidate.label}: {ex!r}")
+            return False
+        if result is None:
+            return False
+        candidate.def_data, regenerate = result
+        if regenerate and self.keep_name:
+            candidate.def_data = finalize(candidate.def_data, True)
+        return True
+
+    def remove_deleted(self, slot: Slot, candidates: list[Candidate]) -> list[Candidate]:
+        """Removes anything the game would delete the item for."""
+        if slot is MANUFACTURER:
+            kept = [x for x in candidates if x.is_current or self.repair_manufacturer(x)]
+        elif self.survives(self.draft.DefinitionData):
+            kept = [
+                x
+                for x in candidates
+                if x.is_current or self.is_original(slot, x) or self.survives(x.def_data)
+            ]
+        else:
+            # It's already broken, so this can't tell us anything about a single part
+            return candidates
+        if len(kept) < len(candidates):
+            removed = ", ".join(x.label for x in candidates if not any(x is y for y in kept))
+            # This runs after every change, so only log it when it's something new
+            if self.logged.get(slot) != removed:
+                self.logged[slot] = removed
+                logging.info(
+                    f"[Vendor Edit] hid what the game won't accept, {slot.label}: {removed}"
+                )
+        return kept
+
+    def find_slots(self) -> list[Slot]:
+        """Gets all the tabs to show, which are those with at least one alternative."""
+        return [x for x in get_slots(self.draft) if len(self.find_candidates(x)) > 1]
+
+    def find_candidates(self, slot: Slot) -> list[Candidate]:
+        """Gets everything to offer in a tab."""
+        candidates = get_candidates(self.draft, slot, self.past_parts.get(slot, ()))
+        # Even in legit mode, you can pick any level and quality
+        if slot is LEVEL:
+            return candidates
+        if slot is QUALITY:
+            # A few items only have the one, e.g. the Mug Shot
+            return self.remove_deleted(slot, candidates)
+
+        if slot is MANUFACTURER and self.rules is not None:
+            for candidate in candidates:
+                if not candidate.is_current:
+                    self.rules.fix_parts(candidate, self.draft)
+        candidates = self.remove_deleted(slot, candidates)
+        if self.rules is None:
+            return candidates
+        # You can always go back to what the item started with
+        return [
+            x
+            for x in candidates
+            if x.is_current
+            or self.is_original(slot, x)
+            or (
+                self.is_natural_name(slot, x)
+                if slot.is_name
+                else self.rules.is_ok(slot, x, self.draft)
+            )
+        ]
+
+    def is_natural_name(self, slot: Slot, candidate: Candidate) -> bool:
+        """Checks if a name is the one the game would pick for the current parts."""
+        if self.keep_name:
+            return False
+        if self.natural_names is None:
+            preview = spawn_preview(
+                self.item.Class,
+                self.draft.DefinitionData,
+                regenerate_names=True,
+            )
+            self.natural_names = {
+                x.field: path_of(getattr(preview.DefinitionData, x.field))
+                for x in name_slots(self.item)
+            }
+            discard_preview(preview)
+        return path_of(getattr(candidate.def_data, slot.field)) == self.natural_names[slot.field]
 
     def discard_previews(self) -> None:
         for preview, _ in self.previews:
@@ -108,14 +271,10 @@ class Session:
             return self.page
 
         slot = self.slot
-        for candidate in get_candidates(self.draft, slot, self.past_parts.get(slot, ())):
-            preview = spawn_preview(
-                self.item.Class,
-                candidate.def_data,
-                regenerate_names=not (
-                    slot.is_name or slot is QUALITY or self.keep_name or candidate.is_current
-                ),
-            )
+        for candidate in self.find_candidates(slot):
+            preview = self.spawn_candidate(candidate)
+            if slot not in (LEVEL, QUALITY) and not candidate.is_current:
+                preview = self.check_name(preview, candidate)
             if int(preview.GetExpLevel()) != candidate.level:
                 logging.dev_warning(f"[Vendor Edit] skipping {candidate.label}: wrong level")
                 discard_preview(preview)
@@ -130,21 +289,20 @@ class Session:
             # This goes in the box for the item of the day's timer, which only fits about "12:34"
             counter=f"{self.slot_idx + 1}/{len(self.slots)}",
             featured=self.draft,
-            featured_label="Edited" if describe_changes(self.item, self.draft) else "Current",
             items=[x for x, _ in self.previews],
             current=next((x for x, candidate in self.previews if candidate.is_current), None),
             describe=self.describe,
         )
         return self.page
 
-    def is_original(self, candidate: Candidate) -> bool:
-        if self.slot is LEVEL:
+    def is_original(self, slot: Slot, candidate: Candidate) -> bool:
+        if slot is LEVEL:
             return candidate.level == int(self.item.GetExpLevel())
-        if self.slot is QUALITY:
+        if slot is QUALITY:
             grade = int(candidate.def_data.ManufacturerGradeIndex)
             return unpack_grade(grade)[0] == quality_of(self.item)
         original, part = (
-            getattr(x, self.slot.field) for x in (self.item.DefinitionData, candidate.def_data)
+            getattr(x, slot.field) for x in (self.item.DefinitionData, candidate.def_data)
         )
         return path_of(original) == path_of(part)
 
@@ -154,7 +312,7 @@ class Session:
                 continue
             if candidate.is_current:
                 return f"{candidate.label} (Current)"
-            if self.is_original(candidate):
+            if self.is_original(self.slot, candidate):
                 return f"{candidate.label} (Original)"
             return candidate.label
 
@@ -182,11 +340,13 @@ class Session:
             self.past_parts.setdefault(slot, []).append(
                 getattr(old_draft.DefinitionData, slot.field),
             )
-        if slot.is_name:
+        # In legit mode you can only pick the game's own name, so let it keep updating
+        if slot.is_name and self.rules is None:
             self.keep_name = True
+        self.natural_names = None
 
         # This may have changed what other parts are available
-        self.slots = get_slots(self.draft)
+        self.slots = self.find_slots()
         self.slot_idx = self.slots.index(slot) if slot in self.slots else 0
 
         if slot is MANUFACTURER:
@@ -213,34 +373,29 @@ class Session:
         if not vendor_movie.is_open() or dialog.is_busy():
             return
 
-        changes = describe_changes(self.item, self.draft)
-        lines = changes[:MAX_LISTED_CHANGES]
-        if len(changes) > len(lines):
-            lines.append(f"...and {len(changes) - len(lines)} more")
+        # These go above the changes, since they're more important
+        notes: list[str] = []
         if self.item.bReadied and not self.draft.CanBeUsedBy(get_pc().GetInventoryPawn()):
-            lines += [
-                "",
-                "You can't equip this at its new level, so applying moves it to your backpack.",
-            ]
+            notes.append("Applying moves this to your backpack, its level is too high to equip.")
 
         if not survives_loading(self.draft.DefinitionData, weapon=is_weapon(self.item)):
             logging.warning(
                 f"[Vendor Edit] fails the game's own check: {export_code(self.draft).split()}",
             )
-            lines += ["", "WARNING: The game will delete this item when you next load your save."]
+            notes.insert(0, "WARNING: The game will delete this item when you next load your save.")
 
         options = {"Apply Changes": self.apply}
         if has_backpack_room():
             options["Save as Copy"] = self.save_copy
         else:
-            lines += ["", "Your backpack is full, so you can't save this as a copy."]
+            notes.append("Your backpack is full, so you can't save a copy.")
         # The dialog only fits four buttons on a page
         options |= {"Discard Changes": vendor_movie.close, "Keep Editing": lambda: None}
 
         try:
             dialog.ask(
                 "Apply your changes?",
-                "\n".join(lines),
+                "\n\n".join((*notes, "\n".join(describe_changes(self.item, self.draft)))),
                 options,
             )
         except Exception as ex:  # noqa: BLE001
@@ -281,7 +436,13 @@ class Session:
             vendor_movie.close()
 
 
-def open_editor(item: UObject, weapon_slot: int, on_close: Callable[[], None]) -> None:
+def open_editor(
+    item: UObject,
+    weapon_slot: int,
+    on_close: Callable[[], None],
+    *,
+    legit: bool,
+) -> None:
     """
     Opens the editor.
 
@@ -289,8 +450,9 @@ def open_editor(item: UObject, weapon_slot: int, on_close: Callable[[], None]) -
         item: The item to edit.
         weapon_slot: The slot of the weapon to switch back to when done.
         on_close: Called when the menu's closed.
+        legit: If to only offer what the item can drop with.
     """
-    session = Session(item)
+    session = Session(item, legit=legit)
 
     def close_session() -> None:
         session.discard_previews()

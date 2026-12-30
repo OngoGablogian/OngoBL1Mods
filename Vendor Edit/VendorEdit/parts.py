@@ -410,7 +410,11 @@ def _with_manufacturer(inv: UObject, manufacturer: UObject) -> WrappedStruct | N
             continue
         replacements = _allowed_parts(inv, slot, manufacturer)
         if not replacements:
-            return None
+            if is_weapon(inv):
+                return None
+            # The game leaves these empty, e.g. most elemental shields have no material
+            setattr(new_def, slot.field, None)
+            continue
         # Try stay on the same tier: Material_Dahl_2 -> Material_Hyperion_2
         suffix = leaf_of(current)[-1:]
         setattr(

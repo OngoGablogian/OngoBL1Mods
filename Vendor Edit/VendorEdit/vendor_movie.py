@@ -21,11 +21,14 @@ from unrealsdk.hooks import Block, Type
 from unrealsdk.unreal import BoundFunction, UObject, WrappedStruct
 
 from . import dialog
+from .ticks import run_later
 
 MOVIE_DEF_PACKAGE = "menus_vending"
 MOVIE_DEF_PATH = "menus_vending.Definitions.VendingMachineDefinition"
 
 COMPARING_CARD = 2
+
+FEATURED_LABEL = "Current Part"
 
 
 @dataclass
@@ -34,9 +37,8 @@ class Page:
 
     title: str
     counter: str
-    # The item in the item of the day slot, and its label
+    # The item in the item of the day slot
     featured: UObject
-    featured_label: str
     # Always shown in this order
     items: Sequence[UObject]
     # Which of the items is the one currently in use, if any
@@ -225,6 +227,13 @@ def _describe_highlighted(movie: UObject) -> None:
     else:
         item = None
     _set_text(movie, "visit1", "" if item is None else _page.describe(item))
+    # The menu fills this in by itself, so it's not one of the ones the game's script knows about
+    _set_text(movie, "itemOfTheDayText", FEATURED_LABEL)
+
+
+def _describe_later() -> None:
+    if _movie is not None:
+        _describe_highlighted(_movie)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -314,9 +323,9 @@ def _set_timer(obj: UObject, *_: Any) -> type[Block]:
 
 @hook("WillowGame.VendingMachineGFxMovie:SetItemOfTheDay", Type.POST)
 def _set_featured_label(obj: UObject, *_: Any) -> None:
-    if _page is not None and not _is_comparing(obj):
-        _set_text(obj, "rightSideLabel", _page.featured_label)
-        _describe_highlighted(obj)
+    _describe_highlighted(obj)
+    # When it opens, the menu may only fill in its own label after this
+    run_later(_describe_later)
 
 
 @hook("WillowGame.VendingMachineGFxMovie:UpdateCardPanelWithCurrentActiveListEntry", Type.POST)

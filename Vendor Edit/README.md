@@ -21,10 +21,11 @@ This is a port of apple1417's Borderlands 2 mod [Vendor Edit](https://github.com
 - **Weapons**: Body, Grip, Magazine, Barrel, Sight, Stock, Action, Accessory, Material, Prefix and Title.
 - **Gear**: Body, Left Side, Right Side, Material, Prefix and Title.
 - **Artifacts**: Element (Corrosive, Explosive, Incendiary or Shock), Artifact Level (1 to 6) and Character (Brick, Lilith, Mordecai or Roland). The name updates to match the element.
-- **Manufacturer**: parts the new manufacturer can't use are swapped for ones it can.
-- **Quality**: 0 to 5, the same number as in WillowTree. Your item's level stays the same. It doesn't seem to change any stats.
+- **Manufacturer**: parts the new manufacturer can't use are swapped for ones it can. Some uniques can only be from one manufacturer, so they don't have this tab.
+- **Quality**: 0 to 5, the same number as in WillowTree. Your item's level stays the same. It doesn't seem to change any stats. A few items, like the Mug Shot, only have quality 0, so they don't have this tab.
 - **Level**: the level needed to use the item. Pick your level, or 1, 5 or 10 levels up or down. If you raise equipped gear above your level, it moves to your backpack. An equipped weapon can show a lower level than the one you picked, since the game lowers it based on your weapon proficiency (by 1 for every 4 ranks).
-- Tabs with nothing to choose from are hidden.
+- Parts and manufacturers the game would delete the item for are hidden, and so are tabs with nothing to choose from.
+- When you exit the menu, you get a list of your changes to confirm. If it doesn't fit, scroll it with the right stick or the mouse wheel.
 
 ### Item Codes
 - **Copy Code**: copies the highlighted item's code to your clipboard.
@@ -34,14 +35,25 @@ This is a port of apple1417's Borderlands 2 mod [Vendor Edit](https://github.com
 - If a code has parts the game doesn't list for that item, you're asked before it's created. You're also warned if the game would delete the item the next time you load your save.
 
 ### Names
-- The prefix and title update to match the parts, like the game does. Unique names, and any you pick yourself, are kept.
+- The prefix and title update to match the parts when you change a part or the manufacturer, like the game does. Unique names, and any you pick yourself, are kept.
+- Changing the level or quality never changes the name.
+
+### Legit Mode
+**Legit Mode** only shows the parts, manufacturers and names the piece of gear you're editing can drop with naturally. It's on by default. Turn it off in the mod's options to pick anything in the game's part lists for it.
+- **Parts**: the ones which can drop on it, at its level and from its manufacturer. Rare parts are included.
+- **Manufacturer**: the ones which can drop it. Parts the new manufacturer can't drop with are swapped for ones it can.
+- **Level and Quality**: not limited, you can still pick any of them. If you lower the level, the item keeps any parts which need a higher one.
+- **Prefix and Title**: only shown if the game would pick a different one for its current parts.
+- You can always go back to anything the item had when you started editing it, even if it can't drop.
+- It checks each part on its own, so it can't tell you how likely a drop is. Item codes aren't affected.
 
 ## Controls
 - **Edit Item**: default F9.
-- **Edit Item (Controller)**: Left Stick Click, Left Trigger, Right Trigger or None (default None).
+- **Edit Item (Controller)**: Left Stick Click, Left Trigger, Right Trigger or None (default Left Stick Click).
 - **Copy Code**: default F10.
 - **Paste Code**: default F11.
 - **Reopen Inventory After Editing**: go back to your inventory when you close the menu (on by default).
+- **Legit Mode**: only show parts, manufacturers and names the item can drop with naturally (on by default).
 
 ## Changes From the Original
 - Part types are tabs in one menu, instead of a separate menu you pick from first.

@@ -9,7 +9,7 @@ A **Borderlands GOTY / GOTY Enhanced** mod for the [willow1-mod-manager](https:/
   - respec your skill points
 - **DLC fast travel:** normally the fast travel menu only offers each DLC's hub (Jakobs Cove, The Underdome, T-Bone Junction and Tartarus Station). This mod adds one station per DLC area, listed under its DLC, with the area's own name, description and postcard:
   - **The Zombie Island of Dr. Ned:** Dead Haven, Hallow's End, The Lumber Yard, The Mill, Generally Hospital
-  - **The Secret Armory of General Knoxx:** The Ridgeway, Sunken Sea, Lockdown Palace, The Crimson Tollway, Deep Fathoms, Moxxi's Red Light, Road's End, Crimson Armory, Circle of Duty, Crawmerax's Lair
+  - **The Secret Armory of General Knoxx:** The Crimson Tollway, Deep Fathoms, Moxxi's Red Light, The Ridgeway, Sunken Sea, Lockdown Palace, Road's End, Crimson Armory, Circle of Duty, Crawmerax's Lair
   - **Claptrap's New Robot Revolution:** Hyperion Dump, Sanders Gorge, Dividing Faults, Scorched Snake Canyon, Wayward Pass, Arid Badlands (Claptrap)
 - **"You are here" arrow:** the menu marks your current location, including when you open it with the keybind and in the added DLC areas.
 - **DLC quest markers:** the menu's quest diamond shows the DLC area where your active mission actually is, instead of always showing the DLC's hub. It also keeps your active mission when the game swaps it for a finished DLC story mission. See [DLC Quest Markers](#dlc-quest-markers) below.

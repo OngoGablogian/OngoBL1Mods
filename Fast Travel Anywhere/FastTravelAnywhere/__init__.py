@@ -73,21 +73,21 @@ _WAYWARD = {"DLC4_Wayward_Pass_Missions.MainMissions.M_dlc4_OTCT_Reboot"}
 PERSISTENT = "TheWorld:PersistentLevel.EmergencyTeleportOutpost_"
 
 # One station per Knoxx / Claptrap area, the New-U station nearest the area's main
-# entrance. These areas' New-U stations have no names, so the game never saves them.
+# entrance. Listed in story order: the menu shows them in this order under their hub. These areas' New-U stations have no names, so the game never saves them.
 # (dlc, station name, menu name, station path, location, postcard, missions)
 AREAS: list[tuple[str, str, str, str, tuple[float, float, float], str, set[str]]] = [
-    ("dlc3", "FTA_Ridgeway", "The Ridgeway", f"dlc3_NLanceStrip_p.{PERSISTENT}3", (-116889, 37069, 2023),
-     "dlc3_transition_postcards.Textures.ridgeway", _RIDGEWAY),
-    ("dlc3", "FTA_SunkenSea", "Sunken Sea", f"dlc3_lakebed_p.{PERSISTENT}0", (-104331, 16489, 2830),
-     "dlc3_transition_postcards.Textures.sunken_sea", _SUNKEN),
-    ("dlc3", "FTA_LockdownPalace", "Lockdown Palace", f"dlc3_prison_p.{PERSISTENT}1", (-1098, 423, 4),
-     "dlc3_transition_postcards.Textures.lockdown_palace", _LOCKDOWN),
     ("dlc3", "FTA_CrimsonTollway", "The Crimson Tollway", f"dlc3_SLanceStrip_p.{PERSISTENT}0", (103836, 62669, 2642),
      "dlc3_transition_postcards.Textures.crimson_tollway", _TOLLWAY),
     ("dlc3", "FTA_DeepFathoms", "Deep Fathoms", f"dlc3_southlake_p.{PERSISTENT}6", (77634, 14548, 4264),
      "dlc3_transition_postcards.Textures.deep_fathoms", _FATHOMS),
     ("dlc3", "FTA_MoxxisRedLight", "Moxxi's Red Light", f"dlc3_MoxxiePlace_p.{PERSISTENT}1", (-1911, -2911, 4661),
      "dlc3_transition_postcards.Textures.moxxis_red_light", _MOXXI),
+    ("dlc3", "FTA_Ridgeway", "The Ridgeway", f"dlc3_NLanceStrip_p.{PERSISTENT}3", (-116889, 37069, 2023),
+     "dlc3_transition_postcards.Textures.ridgeway", _RIDGEWAY),
+    ("dlc3", "FTA_SunkenSea", "Sunken Sea", f"dlc3_lakebed_p.{PERSISTENT}0", (-104331, 16489, 2830),
+     "dlc3_transition_postcards.Textures.sunken_sea", _SUNKEN),
+    ("dlc3", "FTA_LockdownPalace", "Lockdown Palace", f"dlc3_prison_p.{PERSISTENT}1", (-1098, 423, 4),
+     "dlc3_transition_postcards.Textures.lockdown_palace", _LOCKDOWN),
     ("dlc3", "FTA_RoadsEnd", "Road's End", f"dlc3_gondola_p.{PERSISTENT}16", (-4561, -41028, 2988),
      "dlc3_transition_postcards.Textures.Gondola", _ROADS_END),
     ("dlc3", "FTA_CrimsonArmory", "Crimson Armory", f"dlc3_lancedepot_p.{PERSISTENT}0", (33561, 5738, -960),
@@ -274,7 +274,29 @@ def _reached_areas(pc: UObject) -> list[tuple]:
             continue
         if any(m.lower() in done for m in missions):
             reached.append(area)
-    return reached
+    return _with_touched(reached, visited)
+
+
+# Added stations the game itself marked as visited this session, e.g. when you reach
+# an area's New-U station before finishing the mission that unlocks it. Kept in memory
+# only: they're removed before every save like the rest, and forgotten on a save load.
+_touched: set[str] = set()
+
+
+def _note_touched(names: list[str], reached: list[tuple] | None) -> None:
+    ours = {a[1] for a in reached or []}
+    for n in names:
+        if n.startswith(PREFIX) and n not in ours and n not in _touched and any(a[1] == n for a in AREAS):
+            _touched.add(n)
+            _log(f"Station visited this session: {n}")
+
+
+def _with_touched(reached: list[tuple], visited: set[str]) -> list[tuple]:
+    if not _touched:
+        return reached
+    have = {a[1] for a in reached}
+    return [a for a in AREAS if a[1] in have or (
+        a[1] in _touched and a[1] not in HIDDEN_AREAS and DLC_HUBS[a[0]].lower() in visited)]
 
 
 # ---------------------------------------------------------------- station entries (game memory only)
@@ -431,6 +453,7 @@ def _strip(pc: UObject) -> None:
     the last-visited station, so the save holds only what the game would save."""
     global _saved_last_visited, _last_real_station
     names = _names(pc)
+    _note_touched(names, _last_reached)
     kept = [n for n in names if not n.startswith(PREFIX)]
     if kept != names:
         pc.ActivatedTeleportersList = kept
@@ -474,10 +497,14 @@ def _insert_names(pc: UObject, reached: list[tuple] | None = None) -> None:
     global _last_reached
     if _saving or not DLCFastTravel.value:
         return
-    names = [n for n in _names(pc) if not n.startswith(PREFIX)]
+    current = _names(pc)
+    _note_touched(current, _last_reached)
+    names = [n for n in current if not n.startswith(PREFIX)]
     lower = [n.lower() for n in names]
     if reached is None:
         reached = _reached_areas(pc)
+    else:
+        reached = _with_touched(reached, set(lower))
     _last_reached = reached
     for dlc in ("dlc4", "dlc3"):
         hub = DLC_HUBS[dlc].lower()
@@ -523,6 +550,7 @@ def _revert() -> None:
         except Exception as ex:
             _log(f"Couldn't remove added stations: {ex}")
     _ours.clear()
+    _touched.clear()
     global _last_reached
     _last_reached = None
 
@@ -676,6 +704,22 @@ def _point_arrow(helper: UObject) -> None:
             return
 
 
+def _menu_in_order(locations: Any, wanted: set[str]) -> bool:
+    """True if our areas already sit right after their hubs, in AREAS order."""
+    names = [str(e.OutpostName) for e in locations]
+    for dlc in ("dlc3", "dlc4"):
+        ours = [a[1] for a in AREAS if a[0] == dlc and a[1] in wanted]
+        if not ours:
+            continue
+        if DLC_HUBS[dlc] not in names:
+            return False
+        pos = names.index(DLC_HUBS[dlc]) + 1
+        if names[pos:pos + len(ours)] != ours:
+            return False
+    listed = [n for n in names if n.startswith(PREFIX)]
+    return sorted(listed) == sorted(wanted)
+
+
 def _add_menu_entries(helper: UObject) -> bool:
     """Insert blank entries in place and fill in only those. The game's own entries
     are never copied or moved by us, so their text stays intact."""
@@ -693,11 +737,21 @@ def _add_menu_entries(helper: UObject) -> bool:
     except Exception as ex:
         _log(f"Couldn't read the menu list: {ex}")
         return False
-    reached = [a for a in _reached_areas(pc) if a[1] not in present and a[1] not in HIDDEN_AREAS]
-    if not reached:
+    # Every one of our areas that should be listed: those reached by missions, plus any
+    # the game has already put in the menu itself. Shown in AREAS order, right after
+    # their DLC hub, wherever the game had put them.
+    wanted = {a[1] for a in _reached_areas(pc) if a[1] not in HIDDEN_AREAS} | (
+        present & {a[1] for a in AREAS})
+    wanted = {a[1] for a in AREAS if a[1] in wanted and DLC_HUBS[a[0]] in present}
+    if not wanted:
         return False
+    if _menu_in_order(locations, wanted):
+        return False
+    for i in reversed(range(len(locations))):
+        if str(locations[i].OutpostName).startswith(PREFIX):
+            del locations[i]  # only our own areas are taken out; the game's stay put
     for dlc in ("dlc3", "dlc4"):
-        ours = [a for a in reached if a[0] == dlc]
+        ours = [a for a in AREAS if a[0] == dlc and a[1] in wanted]
         if not ours:
             continue
         pos = next((i for i in range(len(locations)) if str(locations[i].OutpostName) == DLC_HUBS[dlc]), None)
@@ -893,6 +947,7 @@ def _on_missions_applied(obj: UObject, args: WrappedStruct, ret: Any, func: Boun
     _stop_mission_check()
     _travel.clear()
     _entered_dlcs.clear()
+    _touched.clear()
     _load_capture = True
 
 

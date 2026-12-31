@@ -1,6 +1,6 @@
 [project]
 name = "FastTravelAnywhere"
-version = "1.2.0"
+version = "1.2.1"
 authors = [{ name = "Ongo" }, { name = "Pyrex" }]
 description = """Adds a keybind that opens the Fast Travel / Respec menu from anywhere, and adds the DLC areas to the fast travel menu. Keybind extracted from Bonk Utilities by Pyrex.
 
@@ -11,4 +11,4 @@ name = "Fast Travel Anywhere"
 license = {name = "GPL3", url = "https://choosealicense.com/licenses/gpl-3.0/" }
 supported_games = ["BL1", "BL1E"]
 download = "https://github.com/OngoGablogian/OngoBL1Mods/raw/refs/heads/main/Fast%20Travel%20Anywhere/FastTravelAnywhere.sdkmod"
-version = "1.2.0"
+version = "1.2.1"

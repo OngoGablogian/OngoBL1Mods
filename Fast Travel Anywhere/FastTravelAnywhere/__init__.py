@@ -73,9 +73,15 @@ _WAYWARD = {"DLC4_Wayward_Pass_Missions.MainMissions.M_dlc4_OTCT_Reboot"}
 PERSISTENT = "TheWorld:PersistentLevel.EmergencyTeleportOutpost_"
 
 # One station per Knoxx / Claptrap area, the New-U station nearest the area's main
-# entrance. Listed in story order: the menu shows them in this order under their hub. These areas' New-U stations have no names, so the game never saves them.
+# entrance, plus a few extra stations (from RedxYeti's DLC Fast Travel mod). Listed in
+# story order: the menu shows them in this order under their hub (or, for Dr. Ned's
+# areas, under that area's own station). These New-U stations have no names, so the
+# game never saves them.
 # (dlc, station name, menu name, station path, location, postcard, missions)
-AREAS: list[tuple[str, str, str, str, tuple[float, float, float], str, set[str]]] = [
+# location None: keep the hub's. postcard "": keep the hub's. missions None: shown as
+# soon as the hub (or Dr. Ned's area) is unlocked. A mission written "name:<Mission Name>"
+# matches by the mission's in-game name.
+AREAS: list[tuple[str, str, str, str, tuple[float, float, float] | None, str, set[str] | None]] = [
     ("dlc3", "FTA_CrimsonTollway", "The Crimson Tollway", f"dlc3_SLanceStrip_p.{PERSISTENT}0", (103836, 62669, 2642),
      "dlc3_transition_postcards.Textures.crimson_tollway", _TOLLWAY),
     ("dlc3", "FTA_DeepFathoms", "Deep Fathoms", f"dlc3_southlake_p.{PERSISTENT}6", (77634, 14548, 4264),
@@ -83,6 +89,8 @@ AREAS: list[tuple[str, str, str, str, tuple[float, float, float], str, set[str]]
     ("dlc3", "FTA_MoxxisRedLight", "Moxxi's Red Light", f"dlc3_MoxxiePlace_p.{PERSISTENT}1", (-1911, -2911, 4661),
      "dlc3_transition_postcards.Textures.moxxis_red_light", _MOXXI),
     ("dlc3", "FTA_Ridgeway", "The Ridgeway", f"dlc3_NLanceStrip_p.{PERSISTENT}3", (-116889, 37069, 2023),
+     "dlc3_transition_postcards.Textures.ridgeway", _RIDGEWAY),
+    ("dlc3", "FTA_RidgewayMidpoint", "The Ridgeway (Midpoint)", f"dlc3_NLanceStrip_p.{PERSISTENT}0", None,
      "dlc3_transition_postcards.Textures.ridgeway", _RIDGEWAY),
     ("dlc3", "FTA_SunkenSea", "Sunken Sea", f"dlc3_lakebed_p.{PERSISTENT}0", (-104331, 16489, 2830),
      "dlc3_transition_postcards.Textures.sunken_sea", _SUNKEN),
@@ -92,10 +100,15 @@ AREAS: list[tuple[str, str, str, str, tuple[float, float, float], str, set[str]]
      "dlc3_transition_postcards.Textures.Gondola", _ROADS_END),
     ("dlc3", "FTA_CrimsonArmory", "Crimson Armory", f"dlc3_lancedepot_p.{PERSISTENT}0", (33561, 5738, -960),
      "dlc3_transition_postcards.Textures.crimson_armory", _ARMORY),
+    # Uses the Crimson Armory station; on arrival you're moved into the vault (see ARRIVAL_MOVE).
+    ("dlc3", "FTA_ArmoryVault", "Crimson Armory (Vault)", f"dlc3_lancedepot_p.{PERSISTENT}0", None,
+     "dlc3_transition_postcards.Textures.crimson_armory", {"name:It's Like Christmas!"}),
     ("dlc3", "FTA_CircleOfDuty", "Circle of Duty", f"dlc3_circle_p.{PERSISTENT}1", (637, -5637, -128),
      "dlc3_transition_postcards.Textures.circle_honor", _CIRCLE),
     ("dlc3", "FTA_CrawmeraxsLair", "Crawmerax's Lair", f"dlc3_uberboss_p.{PERSISTENT}0", (-15019, 1785, -10983),
      "dlc3_transition_postcards.Textures.uberboss_lair", _LAIR),
+    ("dlc4", "FTA_TartarusTown", "Tartarus Station (Town)", f"DLC4_Tartarus_Station_p.{PERSISTENT}7",
+     (3668.6, -1869.5, 2122.8), "", None),
     ("dlc4", "FTA_HyperionDump", "Hyperion Dump", f"DLC4_Hyperion_Dump_p.{PERSISTENT}0", (24121, 13468, 1875),
      "dlc4_transition_postcards.Textures.hyperionDump", _HYPERION),
     ("dlc4", "FTA_SandersGorge", "Sanders Gorge", f"DLC4_Sanders_Gorge_p.{PERSISTENT}2", (-109, 2497, -17334),
@@ -108,6 +121,10 @@ AREAS: list[tuple[str, str, str, str, tuple[float, float, float], str, set[str]]
      "dlc4_transition_postcards.Textures.WaywardPass", _WAYWARD),
     ("dlc4", "FTA_AridBadlands", "Arid Badlands (Claptrap)", f"DLC4_Arid_Badlands_p.{PERSISTENT}11", (-4720, 48283, -29),
      "ui_transition_postcards.prop_postcard_arid_d", _WAYWARD),
+    ("dlc1", "FTA_HallowsEndTown", "Hallow's End (Town)", f"dlc1_swamp_ned_p.{PERSISTENT}3", None,
+     "dlc1_transition_postcards.Textures.hallows_end", None),
+    ("dlc1", "FTA_LumberYardBridge", "The Lumber Yard (Bridge)", f"dlc1_mill_p.{PERSISTENT}5", None,
+     "dlc1_transition_postcards.Textures.lumber_yard", None),
 ]
 
 # Areas left out of the menu: travelling to Arid Badlands (Claptrap) from another map
@@ -220,6 +237,54 @@ def _map_of(path: str) -> str:
     return path.split(".", 1)[0].lower()
 
 
+_ned_cache: dict[str, tuple[str, str]] = {}
+
+
+def _ned_maps() -> dict[str, tuple[str, str]]:
+    """Dr. Ned's own stations: name in lower case -> (name, map). Game definitions, read-only."""
+    if not _ned_cache:
+        reg = _dlc_list("dlc1")
+        if reg is not None:
+            for o in reg.OutpostLookupList:
+                if o is None or str(o.OutpostName).startswith(PREFIX):
+                    continue
+                m = _map_of(str(o.OutpostPathName))
+                if m in NED_AREAS:
+                    _ned_cache.setdefault(str(o.OutpostName).lower(), (str(o.OutpostName), m))
+    return _ned_cache
+
+
+def _anchor_of(area: tuple, names: list[str]) -> str | None:
+    """The game's own station an added area is listed after, as spelled in names: the
+    DLC's hub, or for Dr. Ned's areas, one of his stations in the same map."""
+    if area[0] in DLC_HUBS:
+        hub = DLC_HUBS[area[0]].lower()
+        return next((n for n in names if n.lower() == hub), None)
+    m = _map_of(area[3])
+    ned = _ned_maps()
+    return next((n for n in names if not n.startswith(PREFIX) and ned.get(n.lower(), ("", ""))[1] == m), None)
+
+
+def _base_reached(area: tuple, visited: set[str]) -> bool:
+    """Is the area's hub (or Dr. Ned's area) unlocked? visited is in lower case."""
+    if area[0] in DLC_HUBS:
+        return DLC_HUBS[area[0]].lower() in visited
+    m = _map_of(area[3])
+    ned = _ned_maps()
+    return any(ned.get(v, ("", ""))[1] == m for v in visited)
+
+
+def _grouped(areas: list[tuple], names: list[str]) -> list[tuple[str, list[tuple]]]:
+    """Areas grouped by the station they're listed after, in AREAS order. Areas whose
+    station isn't in names are left out."""
+    groups: dict[str, list[tuple]] = {}
+    for area in areas:
+        anchor = _anchor_of(area, names)
+        if anchor is not None:
+            groups.setdefault(anchor, []).append(area)
+    return list(groups.items())
+
+
 # ---------------------------------------------------------------- postcards
 
 _postcards_loaded = False
@@ -247,15 +312,23 @@ def _postcard(path: str) -> UObject | None:
 
 # ---------------------------------------------------------------- which areas are reached
 
-def _done_missions(pc: UObject) -> set[str]:
-    """Missions whose objectives are done, in any playthrough. Read-only."""
+def _done_missions(pc: UObject, current_only: bool = False) -> set[str]:
+    """Missions whose objectives are done, in any playthrough (or only the current one).
+    Read-only."""
     done: set[str] = set()
     try:
-        for playthrough in pc.MissionPlaythroughData:
+        data = pc.MissionPlaythroughData
+        if current_only:
+            index = int(pc.GetCurrentPlaythrough())
+            if not 0 <= index < len(data):
+                return done  # the save's missions aren't loaded yet
+            data = [data[index]]
+        for playthrough in data:
             for entry in playthrough.MissionList:
                 try:
                     if int(entry.Status) in DONE and entry.MissionDef is not None:
                         done.add(entry.MissionDef._path_name().lower())
+                        done.add(f"name:{entry.MissionDef.MissionName}".lower())
                 except Exception:
                     continue
     except Exception as ex:
@@ -267,12 +340,14 @@ def _reached_areas(pc: UObject) -> list[tuple]:
     """The Knoxx / Claptrap areas to offer, in menu order."""
     visited = {n.lower() for n in _names(pc) if not n.startswith(PREFIX)}
     done = _done_missions(pc)
+    done_here = _done_missions(pc, current_only=True)
     reached = []
     for area in AREAS:
         dlc, _name, _display, _path, _loc, _card, missions = area
-        if DLC_HUBS[dlc].lower() not in visited or _name in HIDDEN_AREAS:
+        if _name in HIDDEN_AREAS or not _base_reached(area, visited):
             continue
-        if any(m.lower() in done for m in missions):
+        need = done_here if _name in THIS_PLAYTHROUGH_ONLY else done
+        if missions is None or any(m.lower() in need for m in missions):
             reached.append(area)
     return _with_touched(reached, visited)
 
@@ -283,10 +358,21 @@ def _reached_areas(pc: UObject) -> list[tuple]:
 _touched: set[str] = set()
 
 
+# Stations that share a New-U station with another entry: reaching that station doesn't
+# unlock them, only their missions do.
+NO_TOUCH = {"FTA_ArmoryVault"}
+
+# Stations whose unlock mission must be done in the playthrough you're playing, not just
+# in either one. The Vault spot is past a point where It's Like Christmas! can be locked
+# out, so it only appears once that mission is done in this playthrough.
+THIS_PLAYTHROUGH_ONLY = {"FTA_ArmoryVault"}
+
+
 def _note_touched(names: list[str], reached: list[tuple] | None) -> None:
     ours = {a[1] for a in reached or []}
     for n in names:
-        if n.startswith(PREFIX) and n not in ours and n not in _touched and any(a[1] == n for a in AREAS):
+        if (n.startswith(PREFIX) and n not in ours and n not in _touched and n not in NO_TOUCH
+                and any(a[1] == n for a in AREAS)):
             _touched.add(n)
             _log(f"Station visited this session: {n}")
 
@@ -296,7 +382,7 @@ def _with_touched(reached: list[tuple], visited: set[str]) -> list[tuple]:
         return reached
     have = {a[1] for a in reached}
     return [a for a in AREAS if a[1] in have or (
-        a[1] in _touched and a[1] not in HIDDEN_AREAS and DLC_HUBS[a[0]].lower() in visited)]
+        a[1] in _touched and a[1] not in HIDDEN_AREAS and _base_reached(a, visited))]
 
 
 # ---------------------------------------------------------------- station entries (game memory only)
@@ -320,9 +406,13 @@ def _station_entry(area: tuple) -> UObject | None:
         if str(obj.OutpostName) == name:
             _ours[name] = obj
             return obj
-    hub = next((o for o in existing if str(o.OutpostName).lower() == DLC_HUBS[dlc].lower()), None)
+    if dlc in DLC_HUBS:
+        hub = next((o for o in existing if str(o.OutpostName).lower() == DLC_HUBS[dlc].lower()), None)
+    else:
+        hub = next((o for o in existing if not str(o.OutpostName).startswith(PREFIX)
+                    and _map_of(str(o.OutpostPathName)) == _map_of(path)), None)
     if hub is None:
-        _log(f"No hub entry in {dlc} station list")
+        _log(f"No hub entry in {dlc} station list for {name}")
         return None
     try:
         obj = unrealsdk.construct_object("TeleportOutpostLookupObject", reg, name, 0, hub)
@@ -331,7 +421,8 @@ def _station_entry(area: tuple) -> UObject | None:
         obj.OutpostDisplayName = display
         obj.OutpostDescription = display
         obj.bCheckpointOnly = False
-        obj.OutpostLocation = unrealsdk.make_struct("Vector", X=loc[0], Y=loc[1], Z=loc[2])
+        if loc is not None:
+            obj.OutpostLocation = unrealsdk.make_struct("Vector", X=loc[0], Y=loc[1], Z=loc[2])
         reg.OutpostLookupList.append(obj)
         _ours[name] = obj
         _log(f"Created station {name} -> {path}")
@@ -351,7 +442,7 @@ def _prepare_lookups(pc: UObject | None) -> None:
             continue
         if master is not None and obj not in master.OutpostLookupList:
             master.OutpostLookupList.append(obj)
-        card = _postcard(area[5])
+        card = _postcard(area[5]) if area[5] else None
         if card is not None and obj.OutpostDisplayImage != card:
             obj.OutpostDisplayImage = card
     if master is None:
@@ -370,7 +461,7 @@ def _ned_postcards() -> None:
     if reg is None:
         return
     for obj in reg.OutpostLookupList:
-        if obj is None:
+        if obj is None or str(obj.OutpostName).startswith(PREFIX):
             continue
         area = NED_AREAS.get(_map_of(str(obj.OutpostPathName)))
         if area is None:
@@ -389,7 +480,7 @@ def _prepare_ned(master: UObject, pc: UObject | None) -> None:
     visited = {n.lower() for n in _names(pc)} if pc is not None else set()
     by_map: dict[str, list[UObject]] = {}
     for obj in master.OutpostLookupList:
-        if obj is None:
+        if obj is None or str(obj.OutpostName).startswith(PREFIX):
             continue
         map_name = _map_of(str(obj.OutpostPathName))
         if map_name in NED_AREAS and obj not in by_map.setdefault(map_name, []):
@@ -461,7 +552,7 @@ def _strip(pc: UObject) -> None:
     last = str(pc.LastVisitedTeleporter)
     if last.startswith(PREFIX):
         _saved_last_visited = last
-        replacement = _real_station_for(last)
+        replacement = _real_station_for(last, pc)
         pc.LastVisitedTeleporter = replacement
         _log(f"Save: last-visited station {last} -> {replacement}")
     else:
@@ -470,10 +561,19 @@ def _strip(pc: UObject) -> None:
             _last_real_station = last
 
 
-def _real_station_for(name: str) -> str:
-    """The game's own station to use in place of one of ours: that area's DLC hub."""
+def _real_station_for(name: str, pc: UObject | None = None) -> str:
+    """The game's own station to use in place of one of ours: that area's DLC hub, or
+    for Dr. Ned's areas, a station of his in the same map you've been to."""
     area = next((a for a in AREAS if a[1] == name), None)
-    return DLC_HUBS[area[0]] if area else (_last_real_station or "None")
+    if area is None:
+        return _last_real_station or "None"
+    if area[0] in DLC_HUBS:
+        return DLC_HUBS[area[0]]
+    anchor = _anchor_of(area, _names(pc)) if pc is not None else None
+    if anchor is not None:
+        return anchor
+    m = _map_of(area[3])
+    return next((n for n, mm in _ned_maps().values() if mm == m), _last_real_station or "None")
 
 
 def _restore(pc: UObject) -> None:
@@ -506,14 +606,9 @@ def _insert_names(pc: UObject, reached: list[tuple] | None = None) -> None:
     else:
         reached = _with_touched(reached, set(lower))
     _last_reached = reached
-    for dlc in ("dlc4", "dlc3"):
-        hub = DLC_HUBS[dlc].lower()
-        if hub not in lower:
-            continue
-        pos = lower.index(hub) + 1
-        ours = [a[1] for a in reached if a[0] == dlc]
-        names[pos:pos] = ours
-        lower[pos:pos] = [n.lower() for n in ours]
+    for anchor, group in _grouped(reached, list(names)):
+        pos = names.index(anchor) + 1
+        names[pos:pos] = [a[1] for a in group]
     if names != _names(pc):
         pc.ActivatedTeleportersList = names
         _log(f"Menu stations: {', '.join(a[1] for a in reached) or 'none'}")
@@ -534,13 +629,13 @@ def _revert() -> None:
             pc.ActivatedTeleportersList = [n for n in _names(pc) if not n.startswith(PREFIX)]
             last = str(pc.LastVisitedTeleporter)
             if last.startswith(PREFIX):
-                pc.LastVisitedTeleporter = _real_station_for(last)
+                pc.LastVisitedTeleporter = _real_station_for(last, pc)
         except Exception as ex:
             _log(f"Couldn't clean the station list: {ex}")
     for obj in list(_flipped):
         _unflip(obj)
     _restore_ned_postcards()
-    for lookup in [_master_lookup()] + [_dlc_list(d) for d in DLC_HUBS]:
+    for lookup in [_master_lookup()] + [_dlc_list(d) for d in ("dlc1", *DLC_HUBS)]:
         if lookup is None:
             continue
         try:
@@ -551,6 +646,7 @@ def _revert() -> None:
             _log(f"Couldn't remove added stations: {ex}")
     _ours.clear()
     _touched.clear()
+    _ned_cache.clear()
     global _last_reached
     _last_reached = None
 
@@ -707,14 +803,10 @@ def _point_arrow(helper: UObject) -> None:
 def _menu_in_order(locations: Any, wanted: set[str]) -> bool:
     """True if our areas already sit right after their hubs, in AREAS order."""
     names = [str(e.OutpostName) for e in locations]
-    for dlc in ("dlc3", "dlc4"):
-        ours = [a[1] for a in AREAS if a[0] == dlc and a[1] in wanted]
-        if not ours:
-            continue
-        if DLC_HUBS[dlc] not in names:
-            return False
-        pos = names.index(DLC_HUBS[dlc]) + 1
-        if names[pos:pos + len(ours)] != ours:
+    base = [n for n in names if not n.startswith(PREFIX)]
+    for anchor, group in _grouped([a for a in AREAS if a[1] in wanted], base):
+        pos = names.index(anchor) + 1
+        if names[pos:pos + len(group)] != [a[1] for a in group]:
             return False
     listed = [n for n in names if n.startswith(PREFIX)]
     return sorted(listed) == sorted(wanted)
@@ -732,7 +824,8 @@ def _add_menu_entries(helper: UObject) -> bool:
         locations = helper.Locations
         if len(locations) == 0:
             return False
-        present = {str(e.OutpostName) for e in locations}
+        listed = [str(e.OutpostName) for e in locations]
+        present = set(listed)
         struct_type = locations[0]._type
     except Exception as ex:
         _log(f"Couldn't read the menu list: {ex}")
@@ -742,7 +835,8 @@ def _add_menu_entries(helper: UObject) -> bool:
     # their DLC hub, wherever the game had put them.
     wanted = {a[1] for a in _reached_areas(pc) if a[1] not in HIDDEN_AREAS} | (
         present & {a[1] for a in AREAS})
-    wanted = {a[1] for a in AREAS if a[1] in wanted and DLC_HUBS[a[0]] in present}
+    base = [n for n in listed if not n.startswith(PREFIX)]
+    wanted = {a[1] for a in AREAS if a[1] in wanted and _anchor_of(a, base) is not None}
     if not wanted:
         return False
     if _menu_in_order(locations, wanted):
@@ -750,11 +844,8 @@ def _add_menu_entries(helper: UObject) -> bool:
     for i in reversed(range(len(locations))):
         if str(locations[i].OutpostName).startswith(PREFIX):
             del locations[i]  # only our own areas are taken out; the game's stay put
-    for dlc in ("dlc3", "dlc4"):
-        ours = [a for a in AREAS if a[0] == dlc and a[1] in wanted]
-        if not ours:
-            continue
-        pos = next((i for i in range(len(locations)) if str(locations[i].OutpostName) == DLC_HUBS[dlc]), None)
+    for anchor, ours in _grouped([a for a in AREAS if a[1] in wanted], base):
+        pos = next((i for i in range(len(locations)) if str(locations[i].OutpostName) == anchor), None)
         if pos is None:
             continue
         for offset, area in enumerate(ours, start=1):
@@ -764,7 +855,7 @@ def _add_menu_entries(helper: UObject) -> bool:
             entry.DisplayName = display
             entry.Description = display
             entry.OutpostName = name
-            entry.Texture = _postcard(card)
+            entry.Texture = _postcard(card) if card else getattr(_ours.get(name), "OutpostDisplayImage", None)
     _log(f"Menu list: {', '.join(str(locations[i].OutpostName) for i in range(len(locations)))}")
     return True
 
@@ -1059,7 +1150,10 @@ def _check_active_after_travel(pc: UObject) -> None:
         return
     if current._path_name() == _travel["path"] or status != 4:
         return  # unchanged, or changed to something unfinished: leave it alone
-    if _mission_status(pc, original) not in (1, 2, 3):
+    old_status = _mission_status(pc, original)
+    if old_status not in (1, 2, 3):
+        _log(f"[mission] the game switched to the finished {current.MissionName}, but "
+             f"{_travel['name']} has status {old_status}, so it was left as is")
         return  # the old mission isn't unfinished any more
     if not (DLCFastTravel.value and DLCQuestMarkers.value):
         return
@@ -1191,6 +1285,9 @@ def _on_travel_request(obj: UObject, args: WrappedStruct, ret: Any, func: BoundF
         name = str(args.OutpostName)
     except Exception:
         return
+    _note_target(name)
+    if not _watch.get("retrying"):
+        _want_turn(name)
     _log_active("before travel")
     if _watch.get("retrying"):
         return
@@ -1213,6 +1310,7 @@ def _on_map_change_step(obj: UObject, args: WrappedStruct, ret: Any, func: Bound
 @hook("WillowGame.WillowPlayerController:TeleportPlayerToOutpost", Type.PRE)
 def _on_arrival(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
     """The game is moving the player to the station. Nothing is read here."""
+    _arm_turn()
     name = _watch.get("name")
     if not name:
         return
@@ -1234,6 +1332,8 @@ def _on_leaving_map(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunc
 
 
 def _note_teleport() -> None:
+    if _turn.get("armed"):
+        _turn["last_tp"] = time.monotonic()
     if _watch.get("name"):
         _watch["last_tp"] = time.monotonic()
 
@@ -1278,6 +1378,7 @@ def _on_visibility_done(obj: UObject, args: WrappedStruct, ret: Any, func: Bound
     Move them only after that, or the game puts them back. Nothing is read here."""
     global _load_capture
     _load_capture = False
+    _turn_on_visibility_done(obj)
     _log_active("map loaded")
     _note_arrival(obj)
     _start_mission_check(obj)
@@ -1477,6 +1578,268 @@ def _report_trigger(name: str) -> None:
             _log(f"[travel] {label}: <{ex}>")
 
 
+# ---------------------------------------------------------------- arrival setup (loaded map only)
+
+# When a map with one of our stations loads, a few of its objects are adjusted in game
+# memory (from RedxYeti's DLC Fast Travel mod). These are the loaded map's own objects,
+# which the game builds afresh on every load; the save is never touched.
+
+# Which way you face when you arrive at the extra stations (Unreal yaw, 65536 = a full
+# turn). The other areas keep the game's own placement; Arid Badlands has its own arrival
+# handling below.
+ARRIVAL_FACING: dict[str, int] = {
+    "FTA_RidgewayMidpoint": -23871,
+    "FTA_TartarusTown": 59428,
+    "FTA_HallowsEndTown": -11327,
+    "FTA_LumberYardBridge": -15423,
+}
+# Turns applied to the player once they've arrived and have control, on top of the way
+# the game faces them (positive turns right; 16384 = 90 degrees). Turning the station
+# itself doesn't change the arrival facing at these stations.
+ARRIVAL_TURN: dict[str, int] = {
+    "FTA_Ridgeway": 19114,  # about 105 degrees to the right
+}
+# Stations that put you somewhere other than at the station: once you've arrived and have
+# control, you're moved to this spot and faced this way (x, y, z), yaw. Only the player
+# is moved; the station stays where it is.
+ARRIVAL_MOVE: dict[str, tuple[tuple[float, float, float], int]] = {
+    "FTA_ArmoryVault": ((3827.6, 11468.6, -428.9), 15544),
+}
+TURN_QUIET = 0.3      # seconds with no teleport, and the player in control, before checking
+TURN_GIVE_UP = 30.0
+_turn: dict[str, Any] = {}
+# Stations moved into a better spot, with the points the game places you on when you
+# arrive there: station -> (location, {exit point: (location, yaw)}).
+_TARTARUS = "DLC4_Tartarus_Station_p.TheWorld:PersistentLevel.Note_"
+MOVED_STATIONS: dict[str, tuple[tuple[float, float, float], dict[str, tuple[tuple[float, float, float], int]]]] = {
+    "FTA_TartarusTown": ((3668.6, -1869.5, 2122.8), {
+        _TARTARUS + "32": ((3628.0, -714.0, 2208.8), 40580),
+        _TARTARUS + "35": ((3831.7, -928.9, 2208.8), 40682),
+        _TARTARUS + "34": ((4022.7, -1130.5, 2211.6), 40682),
+        _TARTARUS + "33": ((4090.9, -1544.3, 2208.8), 40989),
+    }),
+}
+OUTPOST_DEFINITION = "gd_emergencyteleportoutpost.OutpostDefinition"
+
+# The station of ours picked in the menu, so the next map load can tell the game exactly
+# which station to place you at. Cleared once used or when another station is picked,
+# and ignored if it's older than a minute. A trip can pass through more than one map
+# commit (such as a transition map), so a load into a different map leaves it alone.
+_arrival_target: str | None = None
+_arrival_picked = 0.0
+
+
+def _note_target(name: str) -> None:
+    global _arrival_target, _arrival_picked
+    _arrival_target = name if name.startswith(PREFIX) else None
+    _arrival_picked = time.monotonic()
+
+
+def _set_vector(vec: Any, xyz: tuple[float, float, float]) -> None:
+    vec.X, vec.Y, vec.Z = xyz
+
+
+def _setup_map(map_name: str) -> None:
+    """Face, move and (if needed) enable our stations in the map that's loading."""
+    for area in AREAS:
+        name, path = area[1], area[3]
+        if _map_of(path) != map_name:
+            continue
+        yaw, moved = ARRIVAL_FACING.get(name), MOVED_STATIONS.get(name)
+        if yaw is None and moved is None:
+            continue
+        try:
+            actor = unrealsdk.find_object("EmergencyTeleportOutpost", path)
+        except Exception:
+            actor = None
+        if actor is None:
+            _log(f"[arrival] station for {name} not found in {map_name}")
+            continue
+        try:
+            if actor.InteractiveObjectDefinition is None:
+                actor.InteractiveObjectDefinition = unrealsdk.find_object(
+                    "EmergencyTeleportOutpostDefinition", OUTPOST_DEFINITION)
+                _log(f"[arrival] gave {name} a New-U station definition")
+            if moved is not None:
+                _set_vector(actor.Location, moved[0])
+                for note_path, (xyz, note_yaw) in moved[1].items():
+                    note = unrealsdk.find_object("Note", note_path)
+                    _set_vector(note.Location, xyz)
+                    note.Rotation.Yaw = note_yaw
+            if yaw is not None:
+                actor.Rotation.Yaw = yaw
+            if yaw is not None or moved is not None:
+                _log(f"[arrival] set up {name}: facing={yaw is not None}, moved={moved is not None}")
+        except Exception as ex:
+            _log(f"[arrival] couldn't set up {name}: {ex}")
+
+
+def _set_arrival(game: UObject, map_name: str) -> None:
+    """Tell the game which of our stations to place you at in the map that's loading."""
+    global _arrival_target
+    name = _arrival_target
+    if name is None:
+        return
+    if time.monotonic() - _arrival_picked > TRAVEL_MAX:
+        _arrival_target = None
+        return
+    area = next((a for a in AREAS if a[1] == name), None)
+    if area is None:
+        _arrival_target = None
+        return
+    if _map_of(area[3]) != map_name:
+        _log(f"[arrival] map {map_name} loading, waiting for {_map_of(area[3])} for {name}")
+        return
+    _arrival_target = None
+    try:
+        game.TeleporterDestinationString = area[3]
+        _log(f"[arrival] arrival station set for {name}")
+    except Exception as ex:
+        _log(f"[arrival] couldn't set the arrival station for {name}: {ex}")
+
+
+@hook("WillowGame.WillowGameInfo:TravelToOutpost", Type.PRE)
+def _on_travel_to_outpost(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    """The host's side of a fast travel. Only the station name is noted."""
+    try:
+        _note_target(str(args.OutpostName))
+    except Exception:
+        pass
+
+
+@hook("WillowGame.WillowGameInfo:PreCommitMapChange", Type.POST)
+def _on_map_commit(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    """The next map is loaded and about to start (host only)."""
+    if not DLCFastTravel.value:
+        return
+    try:
+        map_name = str(args.NextMapName).lower()
+    except Exception:
+        return
+    _setup_map(map_name)
+    _set_arrival(obj, map_name)
+
+
+def _want_turn(name: str) -> None:
+    """A station was picked: remember the turn, but wait for the arrival to start it."""
+    _stop_turn()
+    if (name in ARRIVAL_TURN or name in ARRIVAL_MOVE) and DLCFastTravel.value:
+        _turn.update(name=name, picked=time.monotonic())
+
+
+def _arm_turn() -> None:
+    """The game is placing the player at the station."""
+    if _turn.get("name") and not _turn.get("armed"):
+        now = time.monotonic()
+        _turn.update(armed=now, last_tp=now, finishes=0)
+        for path in TICK_FUNCS:
+            try:
+                add_hook(path, Type.POST, "FTA_TurnWatch", _turn_tick)
+            except Exception:
+                pass
+
+
+def _stop_turn() -> None:
+    _turn.clear()
+    for path in TICK_FUNCS:
+        try:
+            remove_hook(path, Type.POST, "FTA_TurnWatch")
+        except Exception:
+            pass
+
+
+def _turn_tick(obj: UObject, args: WrappedStruct, ret: Any, func: BoundFunction) -> None:
+    name = _turn.get("name")
+    if not name:
+        _stop_turn()
+        return
+    if not _turn.get("armed"):
+        return  # picked, but the player hasn't reached the station yet
+    now = time.monotonic()
+    if now - _turn["picked"] > TURN_GIVE_UP:
+        _log(f"[arrival] gave up turning for {name}")
+        _stop_turn()
+        return
+    pc = get_pc()
+    try:
+        ready = (pc is not None and pc.Pawn is not None and not pc.bCinematicMode
+                 and pc.Pawn.Location.Z > -100000)
+    except Exception:
+        ready = False
+    if not ready:
+        _turn["last_tp"] = now  # still loading: start the quiet time once in control
+        return
+    if now - _turn["last_tp"] < TURN_QUIET:
+        return
+    if _turn.get("target") is None:
+        _apply_turn(pc, name, "once in control")   # same-map trip, or the early step didn't run
+    elif name in ARRIVAL_MOVE:
+        (x, y, z), _yaw = ARRIVAL_MOVE[name]
+        try:
+            loc = pc.Pawn.Location
+            off = ((loc.X - x) ** 2 + (loc.Y - y) ** 2) ** 0.5
+        except Exception:
+            off = 0.0
+        if off > 200:
+            _log(f"[arrival] the game moved the player back at {name}; moving again")
+            _apply_turn(pc, name, "again")
+    elif name in ARRIVAL_TURN:
+        try:
+            yaw = int(pc.Rotation.Yaw)
+        except Exception:
+            yaw = _turn["target"]
+        if (yaw - _turn["target"]) % 65536 != 0:
+            _log(f"[arrival] the game reset the facing at {name} ({yaw}); turning again")
+            _set_yaw(pc, _turn["target"])
+    _stop_turn()
+
+
+def _set_yaw(pc: UObject, yaw: int) -> None:
+    rot = unrealsdk.make_struct("Rotator", Pitch=int(pc.Rotation.Pitch), Yaw=yaw, Roll=0)
+    try:
+        pc.ClientSetRotation(rot)
+    except Exception:
+        pc.SetRotation(rot)
+
+
+def _apply_turn(pc: UObject, name: str, when: str) -> None:
+    """Turn (or move) the player for this station, once."""
+    if name in ARRIVAL_MOVE:
+        (x, y, z), yaw = ARRIVAL_MOVE[name]
+        try:
+            pc.NoFailSetPawnLocation(pc.Pawn, unrealsdk.make_struct("Vector", X=x, Y=y, Z=z))
+            rot = unrealsdk.make_struct("Rotator", Pitch=0, Yaw=yaw, Roll=0)
+            try:
+                pc.ClientSetRotation(rot)
+            except Exception:
+                pc.SetRotation(rot)
+            loc = pc.Pawn.Location
+            _turn["target"] = yaw
+            _log(f"[arrival] moved the player for {name} to ({loc.X:.0f}, {loc.Y:.0f}, {loc.Z:.0f}) ({when})")
+        except Exception as ex:
+            _log(f"[arrival] couldn't move the player for {name}: {ex}")
+        return
+    try:
+        before = int(pc.Rotation.Yaw)
+        target = before + ARRIVAL_TURN[name]
+        _set_yaw(pc, target)
+        _turn["target"] = target
+        _log(f"[arrival] turned the player at {name}: yaw {before} -> {target} ({when})")
+    except Exception as ex:
+        _log(f"[arrival] couldn't turn the player at {name}: {ex}")
+
+
+def _turn_on_visibility_done(pc: UObject) -> None:
+    """The game places the player at the station when its second visibility check ends,
+    still behind the loading screen. Turn them right then, so the turn isn't seen."""
+    if not _turn.get("armed") or _turn.get("target") is not None:
+        return
+    _turn["finishes"] = _turn.get("finishes", 0) + 1
+    if _turn["finishes"] >= 2:
+        _apply_turn(pc, _turn["name"], "behind the loading screen")
+        _turn["last_tp"] = time.monotonic()
+
+
 # The New-U menu asks IsFastTravelEnabled to choose between the Fast Travel and the
 # character tab. Opened away from a station, some maps (such as The Bunker) answer no
 # even though their own station allows travel, so the menu is stuck on the character
@@ -1535,6 +1898,7 @@ def _enable() -> None:
 
 
 def _disable() -> None:
+    _stop_turn()
     _stop_mission_check()
     _travel.clear()
     _revert()

@@ -8,9 +8,11 @@ A **Borderlands GOTY / GOTY Enhanced** mod for the [willow1-mod-manager](https:/
   - fast travel to any location you've already unlocked
   - respec your skill points
 - **DLC fast travel:** normally the fast travel menu only offers each DLC's hub (Jakobs Cove, The Underdome, T-Bone Junction and Tartarus Station). This mod adds one station per DLC area, listed under its DLC, with the area's own name, description and postcard:
-  - **The Zombie Island of Dr. Ned:** Dead Haven, Hallow's End, The Lumber Yard, The Mill, Generally Hospital
-  - **The Secret Armory of General Knoxx:** The Crimson Tollway, Deep Fathoms, Moxxi's Red Light, The Ridgeway, Sunken Sea, Lockdown Palace, Road's End, Crimson Armory, Circle of Duty, Crawmerax's Lair
-  - **Claptrap's New Robot Revolution:** Hyperion Dump, Sanders Gorge, Dividing Faults, Scorched Snake Canyon, Wayward Pass, Arid Badlands (Claptrap)
+  - **The Zombie Island of Dr. Ned:** Dead Haven, Hallow's End, Hallow's End Town, The Lumber Yard, Lumber Yard Bridge, The Mill, Generally Hospital
+  - **The Secret Armory of General Knoxx:** The Crimson Tollway, Deep Fathoms, Moxxi's Red Light, The Ridgeway, Ridgeway Midpoint, Sunken Sea, Lockdown Palace, Road's End, Crimson Armory, Crimson Armory (Vault), Circle of Duty, Crawmerax's Lair
+  - **Claptrap's New Robot Revolution:** Tartarus Town, Hyperion Dump, Sanders Gorge, Dividing Faults, Scorched Snake Canyon, Wayward Pass, Arid Badlands (Claptrap)
+- **Extra stations:** Hallow's End Town, Lumber Yard Bridge, Ridgeway Midpoint and Tartarus Town are second stops inside an area that already has one, taken from RedxYeti's DLC Fast Travel mod.
+- **Crimson Armory (Vault):** takes you straight into the Armory's locked loot room. See [Crimson Armory (Vault)](#crimson-armory-vault) below.
 - **"You are here" arrow:** the menu marks your current location, including when you open it with the keybind and in the added DLC areas.
 - **DLC quest markers:** the menu's quest diamond shows the DLC area where your active mission actually is, instead of always showing the DLC's hub. It also keeps your active mission when the game swaps it for a finished DLC story mission. See [DLC Quest Markers](#dlc-quest-markers) below.
 - Pressing the key on the main menu or a loading screen does nothing (no errors).
@@ -46,6 +48,22 @@ This option is **on by default**. You can turn it off in the mod's options.
 It uses the game's own step for selecting a mission, the same one the Mission Log uses. Nothing else in your save is touched: no mission is added, removed, started or finished, so nothing is locked out and 100% completion isn't affected. A save made with this option on loads exactly the same in the unmodded game.
 
 With the option off, the quest diamond stays on the DLC's hub as in the unmodded game. If the game switches your active mission, you can pick yours again in the Mission Log.
+
+## Where you arrive
+
+- Most stations put you at the same spot, facing the same way, as in earlier versions.
+- The four extra stations face the way RedxYeti's mod sets them.
+- At The Ridgeway you're turned about 105° to the right, behind the loading screen.
+- Tartarus Town's station is moved next to the town for the session. Like any station in that map, if you die there before using another one, you may respawn at it.
+
+## Crimson Armory (Vault)
+
+After you finish the Armory missions, the room with the Armory's best loot is locked. This station takes you inside it.
+
+- It appears once **It's Like Christmas!** is done **in the playthrough you're playing**. Finishing it in the other playthrough doesn't count. That mission can be locked out by going into the room before it's done, so the station waits until it's finished.
+- The Armory has only one New-U station, so you arrive there first. Behind the loading screen, the mod then moves you into the room, using the same move as Bonk Utilities' *Load Location*. Nothing in the map is changed.
+- Reaching the Armory's New-U station doesn't unlock it, since both entries share that station.
+- If you save inside the room, the save loads at T-Bone Junction, like the other added stations.
 
 ## Arid Badlands (Claptrap)
 
@@ -84,4 +102,5 @@ This keybind was taken from **Bonk Utilities**. If you also run Bonk Utilities, 
 
 ## Credits
 
-- **Pyrex** for the original feature in [Bonk Utilities](https://github.com/PyrexBLJ/BL1-SDK-Mods/tree/main/BonkUtilities).
+- **Pyrex** for the original feature in [Bonk Utilities](https://github.com/PyrexBLJ/BL1-SDK-Mods/tree/main/BonkUtilities), and its *Load Location* move used for the Vault station.
+- **RedxYeti** for the extra station positions and facing from [DLC Fast Travel](https://github.com/RedxYeti/Yeti-BL1-SDK-Mods/tree/main/DLCFastTravelSDK).
